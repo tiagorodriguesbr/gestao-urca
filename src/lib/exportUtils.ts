@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import {
+  calculateStockValuationLineValue,
   formatCurrencyBRL,
   formatDateBR,
   formatMonthKeyBR,
@@ -10,6 +11,8 @@ import {
   type AuditLog,
   type InventoryItem,
   type InventoryPeriod,
+  type StockValuation,
+  type StockValuationItem,
   type TransitionPayment,
   type TransitionTask,
 } from '../types/domain';
@@ -396,4 +399,188 @@ export function exportInventoryPdf(params: {
   });
 
   pdf.save(`Creps_Urca_Inventario_${period.monthKey}_${getTodayIsoDate()}.pdf`);
+}
+
+export function exportStockValuationPdf(params: {
+  items: StockValuationItem[];
+  valuation: StockValuation | null;
+  selectedCategoriesLabel: string;
+}) {
+  const { items, valuation, selectedCategoriesLabel } = params;
+  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+
+  const refDateLabel = valuation?.referenceDate
+    ? formatDateBR(valuation.referenceDate)
+    : formatDateBR(getTodayIsoDate());
+  const titleLabel = valuation?.title || 'Compra de Estoque — Creps Urca';
+
+  const grandTotal = items.reduce(
+    (sum, item) =>
+      sum + calculateStockValuationLineValue(item.unit, item.unitCost, item.stockQty),
+    0
+  );
+  const pricedCount = items.filter(
+    (item) => calculateStockValuationLineValue(item.unit, item.unitCost, item.stockQty) > 0
+  ).length;
+
+  pdf.setFillColor(15, 118, 110);
+  pdf.rect(0, 0, 210, 34, 'F');
+  pdf.setTextColor(255, 255, 255);
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(15);
+  pdf.text(`CREPS URCA — ${titleLabel}`, 14, 12);
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(9);
+  pdf.text(
+    `Data da Contagem: ${refDateLabel}   ·   Categorias: ${selectedCategoriesLabel}`,
+    14,
+    20
+  );
+  pdf.text(
+    `Total Consolidado da Compra: ${formatCurrencyBRL(grandTotal)}   ·   Regra gr: Preço/kg ÷ 1.000`,
+    14,
+    27
+  );
+
+  pdf.setTextColor(15, 23, 42);
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(10);
+  pdf.text(
+    `Resumo: ${items.length} itens exportados  ·  ${pricedCount} com valor apurado  ·  Total: ${formatCurrencyBRL(grandTotal)}`,
+    14,
+    42
+  );
+
+  const fmtQty = (n: number) =>
+    new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 3 }).format(n);
+
+  autoTable(pdf, {
+    startY: 47,
+    head: [
+      [
+        'Ingrediente / Item',
+        'Categoria',
+        'Unid.',
+        'Preço de Custo',
+        'Qtd. em Estoque',
+        'Valor (R$)',
+      ],
+    ],
+    body:
+      items.length > 0
+        ? items.map((item) => {
+            const lineValue = calculateStockValuationLineValue(
+              item.unit,
+              item.unitCost,
+              item.stockQty
+            );
+            const costSuffix = item.unit === 'un' ? '/un' : '/kg';
+            return [
+              item.name,
+              item.category,
+              item.unit,
+              `${formatCurrencyBRL(item.unitCost)} ${costSuffix}`,
+              fmtQty(item.stockQty),
+              formatCurrencyBRL(lineValue),
+            ];
+          })
+        : [['Nenhum item nas categorias selecionadas', '—', '—', 'R$ 0,00', '0', 'R$ 0,00']],
+    foot: [
+      [
+        'TOTAL GERAL DA COMPRA DE ESTOQUE',
+        '',
+        '',
+        '',
+        `${pricedCount} itens`,
+        formatCurrencyBRL(grandTotal),
+      ],
+    ],
+    theme: 'striped',
+    headStyles: { fillColor: [15, 23, 42], textColor: 255, fontSize: 8 },
+    footStyles: { fillColor: [15, 118, 110], textColor: 255, fontSize: 8.5, fontStyle: 'bold' },
+    bodyStyles: { fontSize: 8, textColor: [30, 41, 59] },
+    columnStyles: {
+      2: { halign: 'center' },
+      3: { halign: 'right' },
+      4: { halign: 'right' },
+      5: { halign: 'right', fontStyle: 'bold' },
+    },
+  });
+
+  pdf.save(`Creps_Urca_Compra_Estoque_${valuation?.referenceDate || getTodayIsoDate()}.pdf`);
+}
+
+export function exportStockValuationExcel(params: {
+  items: StockValuationItem[];
+  valuation: StockValuation | null;
+  selectedCategoriesLabel: string;
+}) {
+  const { items, valuation, selectedCategoriesLabel } = params;
+  const refDateLabel = valuation?.referenceDate
+    ? formatDateBR(valuation.referenceDate)
+    : formatDateBR(getTodayIsoDate());
+  const titleLabel = valuation?.title || 'Compra de Estoque — Creps Urca';
+
+  const grandTotal = items.reduce(
+    (sum, item) =>
+      sum + calculateStockValuationLineValue(item.unit, item.unitCost, item.stockQty),
+    0
+  );
+  const pricedCount = items.filter(
+    (item) => calculateStockValuationLineValue(item.unit, item.unitCost, item.stockQty) > 0
+  ).length;
+
+  const summaryRows = [
+    { Indicador: 'Empresa', Valor: 'Creps Urca' },
+    { Indicador: 'Levantamento', Valor: titleLabel },
+    { Indicador: 'Data da Contagem', Valor: refDateLabel },
+    { Indicador: 'Categorias Exportadas', Valor: selectedCategoriesLabel },
+    { Indicador: 'Itens Exportados', Valor: items.length },
+    { Indicador: 'Itens com Valor > R$ 0,00', Valor: pricedCount },
+    { Indicador: 'Valor Total da Compra (BRL)', Valor: Math.round(grandTotal * 100) / 100 },
+    { Indicador: 'Observações', Valor: valuation?.notes || '—' },
+  ];
+
+  const detailRows: Array<{
+    'Ingrediente / Item': string;
+    Categoria: string;
+    'Unid.': string;
+    'Preço de Custo (R$)': number | string;
+    'Base do Preço': string;
+    'Qtd. em Estoque': number | string;
+    'Valor (R$)': number;
+  }> = items.map((item) => {
+    const lineValue = calculateStockValuationLineValue(item.unit, item.unitCost, item.stockQty);
+    return {
+      'Ingrediente / Item': item.name,
+      Categoria: item.category,
+      'Unid.': item.unit,
+      'Preço de Custo (R$)': Math.round(item.unitCost * 100) / 100,
+      'Base do Preço': item.unit === 'un' ? 'Por unidade (un)' : 'Por quilo (kg)',
+      'Qtd. em Estoque': Math.round(item.stockQty * 1000) / 1000,
+      'Valor (R$)': lineValue,
+    };
+  });
+
+  detailRows.push({
+    'Ingrediente / Item': 'TOTAL GERAL DA COMPRA DE ESTOQUE',
+    Categoria: '',
+    'Unid.': '',
+    'Preço de Custo (R$)': '',
+    'Base do Preço': '',
+    'Qtd. em Estoque': `${pricedCount} itens`,
+    'Valor (R$)': Math.round(grandTotal * 100) / 100,
+  });
+
+  const wb = XLSX.utils.book_new();
+  const wsSummary = XLSX.utils.json_to_sheet(summaryRows);
+  const wsDetail = XLSX.utils.json_to_sheet(detailRows);
+
+  XLSX.utils.book_append_sheet(wb, wsSummary, 'Resumo Compra');
+  XLSX.utils.book_append_sheet(wb, wsDetail, 'Precificação de Estoque');
+
+  XLSX.writeFile(
+    wb,
+    `Creps_Urca_Compra_Estoque_${valuation?.referenceDate || getTodayIsoDate()}.xlsx`
+  );
 }

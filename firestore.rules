@@ -282,6 +282,59 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/inventory_periods/$(periodId)).data.status in ['rascunho', 'recusado'];
     }
 
+    function isValidStockValuation(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'title', 'referenceDate', 'notes',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'title', 'referenceDate', 'notes',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.workspaceId == 'creps-urca'
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+        && isValidOptionalIsoDate(data.referenceDate)
+        && data.notes is string && data.notes.size() <= 400
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStockValuationItem(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'valuationId', 'name', 'category', 'unit',
+          'unitCost', 'stockQty', 'sortOrder',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'valuationId', 'name', 'category', 'unit',
+          'unitCost', 'stockQty', 'sortOrder',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.workspaceId == 'creps-urca'
+        && isValidId(data.valuationId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.category in [
+          'Proteínas',
+          'Queijos',
+          'Estoque Seco',
+          'Hortifruti',
+          'Doces',
+          'Embalagem',
+          'Outros Congelados e Resfriados',
+          'Molhos',
+          'Basicos Delivery',
+          'Polpas e Açaí'
+        ]
+        && data.unit in ['kg', 'gr', 'un']
+        && data.unitCost is number && data.unitCost >= 0 && data.unitCost <= 1000000
+        && data.stockQty is number && data.stockQty >= 0 && data.stockQty <= 1000000
+        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 100000
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidAuditLog(data) {
       return data.keys().hasAll([
           'workspaceId', 'entityType', 'entityId', 'action', 'summary',
@@ -294,7 +347,7 @@ service cloud.firestore {
           'amount', 'source', 'timestamp'
         ])
         && data.workspaceId == 'creps-urca'
-        && data.entityType in ['task', 'payment', 'user', 'inventory', 'partner', 'system']
+        && data.entityType in ['task', 'payment', 'user', 'inventory', 'valuation', 'partner', 'system']
         && isValidId(data.entityId)
         && data.action in ['create', 'update', 'delete']
         && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 300
@@ -533,6 +586,67 @@ service cloud.firestore {
         && isValidId(itemId)
         && inventoryPeriodEditable(existing().periodId)
         && (isFullAdmin() || isGerenteWithEdit('inventory'));
+    }
+
+    // =========================================================================
+    // Collection: /stock_valuations/{valuationId} (Sócios e Diretores)
+    // =========================================================================
+    match /stock_valuations/{valuationId} {
+      allow get: if isSignedIn() && isValidId(valuationId) && isFullAdmin();
+      allow list: if isSignedIn() && resource.data.workspaceId == 'creps-urca' && isFullAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(valuationId)
+        && isValidStockValuation(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isFullAdmin();
+
+      allow update: if isSignedIn()
+        && isValidId(valuationId)
+        && isValidStockValuation(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'referenceDate', 'notes', 'updatedAt'
+        ])
+        && isFullAdmin();
+
+      allow delete: if isSignedIn() && isValidId(valuationId) && isFullAdmin();
+    }
+
+    // =========================================================================
+    // Collection: /stock_valuation_items/{itemId} (Sócios e Diretores)
+    // =========================================================================
+    match /stock_valuation_items/{itemId} {
+      allow get: if isSignedIn() && isValidId(itemId) && isFullAdmin();
+      allow list: if isSignedIn() && resource.data.workspaceId == 'creps-urca' && isFullAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(itemId)
+        && isValidStockValuationItem(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isFullAdmin();
+
+      allow update: if isSignedIn()
+        && isValidId(itemId)
+        && isValidStockValuationItem(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().valuationId == existing().valuationId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'category', 'unit', 'unitCost', 'stockQty', 'sortOrder', 'updatedAt'
+        ])
+        && isFullAdmin();
+
+      allow delete: if isSignedIn() && isValidId(itemId) && isFullAdmin();
     }
 
     // =========================================================================

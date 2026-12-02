@@ -498,6 +498,130 @@
         "updatedAt"
       ]
     },
+    "StockValuation": {
+      "title": "StockValuation",
+      "description": "Cabeçalho do levantamento de precificação de estoque para compra junto ao antigo proprietário.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "enum": ["creps-urca"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "referenceDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "workspaceId",
+        "title",
+        "referenceDate",
+        "notes",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StockValuationItem": {
+      "title": "StockValuationItem",
+      "description": "Item precificado no levantamento de compra de estoque com unidade kg, gr ou un, preço de custo e quantidade.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "enum": ["creps-urca"]
+        },
+        "valuationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Proteínas",
+            "Queijos",
+            "Estoque Seco",
+            "Hortifruti",
+            "Doces",
+            "Embalagem",
+            "Outros Congelados e Resfriados",
+            "Molhos",
+            "Basicos Delivery",
+            "Polpas e Açaí"
+          ]
+        },
+        "unit": {
+          "type": "string",
+          "enum": ["kg", "gr", "un"]
+        },
+        "unitCost": {
+          "type": "number"
+        },
+        "stockQty": {
+          "type": "number"
+        },
+        "sortOrder": {
+          "type": "number"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "workspaceId",
+        "valuationId",
+        "name",
+        "category",
+        "unit",
+        "unitCost",
+        "stockQty",
+        "sortOrder",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "AuditLog": {
       "title": "AuditLog",
       "description": "Registro imutável de auditoria para todas as alterações no banco de dados.",
@@ -509,7 +633,7 @@
         },
         "entityType": {
           "type": "string",
-          "enum": ["task", "payment", "user", "inventory", "partner", "system"]
+          "enum": ["task", "payment", "user", "inventory", "valuation", "partner", "system"]
         },
         "entityId": {
           "type": "string",
@@ -597,6 +721,14 @@
     "/inventory_items/{itemId}": {
       "schema": { "$ref": "#/entities/InventoryItem" },
       "description": "Itens e quantidades mensais do inventário de ingredientes da Creps Urca."
+    },
+    "/stock_valuations/{valuationId}": {
+      "schema": { "$ref": "#/entities/StockValuation" },
+      "description": "Cabeçalhos de precificação de estoque para compra da loja."
+    },
+    "/stock_valuation_items/{itemId}": {
+      "schema": { "$ref": "#/entities/StockValuationItem" },
+      "description": "Itens e custos da precificação de compra de estoque."
     },
     "/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },

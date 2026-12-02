@@ -11,6 +11,7 @@ const ENTITY_LABELS: Record<AuditLog['entityType'], string> = {
   task: 'Checklist',
   payment: 'Pagamento',
   inventory: 'Inventário',
+  valuation: 'Compra de Estoque',
   user: 'Usuário',
   partner: 'Sócio',
   system: 'Sistema',
@@ -98,6 +99,7 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({ logs, loading }) =
           <option value="task">Checklist</option>
           <option value="payment">Pagamentos</option>
           <option value="inventory">Inventário</option>
+          <option value="valuation">Compra de Estoque</option>
           <option value="user">Usuários</option>
           <option value="partner">Sócios</option>
           <option value="system">Sistema</option>

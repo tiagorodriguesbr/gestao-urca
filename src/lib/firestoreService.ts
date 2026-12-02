@@ -11,15 +11,19 @@ import { db, handleFirestoreError, OperationType } from './firebase';
 import { RESTAURANT_INVENTORY_SEED } from '../data/restaurantInventorySeed';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
+  calculateStockValuationLineValue,
   formatCurrencyBRL,
   formatDateBR,
   formatMonthKeyBR,
   GERENTE_EDITABLE_TABS,
   GERENTE_VIEWABLE_TABS,
+  getTodayIsoDate,
+  normalizeSeedUnitToValuationUnit,
   sanitizeText,
   USER_ROLE_LABELS,
   validateInventoryItemPayload,
   validatePaymentPayload,
+  validateStockValuationItemPayload,
   validateTaskPayload,
   VALIDATION_LIMITS,
   WORKSPACE_ID,
@@ -31,6 +35,9 @@ import {
   type PaymentCategory,
   type PaymentMethod,
   type PaymentStatus,
+  type StockValuation,
+  type StockValuationItem,
+  type StockValuationUnit,
   type TaskCategory,
   type TaskPriority,
   type TaskStatus,
@@ -47,7 +54,7 @@ interface ActorContext {
 }
 
 function buildAuditDoc(params: {
-  entityType: 'task' | 'payment' | 'user' | 'inventory' | 'partner' | 'system';
+  entityType: 'task' | 'payment' | 'user' | 'inventory' | 'valuation' | 'partner' | 'system';
   entityId: string;
   action: 'create' | 'update' | 'delete';
   summary: string;
@@ -1250,5 +1257,292 @@ export async function importStarterChecklistPack(actor: ActorContext): Promise<v
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'tasks');
+  }
+}
+
+export async function saveStockValuationHeaderWithAudit(
+  actor: ActorContext,
+  existing: StockValuation | null,
+  input: {
+    title: string;
+    referenceDate: string;
+    notes: string;
+  }
+): Promise<void> {
+  const title = sanitizeText(input.title, VALIDATION_LIMITS.VALUATION_TITLE_MAX);
+  if (title.length < VALIDATION_LIMITS.VALUATION_TITLE_MIN) {
+    throw new Error(
+      `O título do levantamento deve ter entre ${VALIDATION_LIMITS.VALUATION_TITLE_MIN} e ${VALIDATION_LIMITS.VALUATION_TITLE_MAX} caracteres.`
+    );
+  }
+  if (input.referenceDate && !VALIDATION_LIMITS.ISO_DATE_REGEX.test(input.referenceDate)) {
+    throw new Error('Informe uma data de referência válida.');
+  }
+  const notes = sanitizeText(input.notes, VALIDATION_LIMITS.VALUATION_NOTES_MAX);
+
+  const valuationRef = doc(db, 'stock_valuations', WORKSPACE_ID);
+  const auditRef = doc(collection(db, 'audit_logs'));
+  const batch = writeBatch(db);
+
+  if (existing) {
+    batch.update(valuationRef, {
+      title,
+      referenceDate: input.referenceDate,
+      notes,
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    batch.set(valuationRef, {
+      workspaceId: WORKSPACE_ID,
+      title,
+      referenceDate: input.referenceDate,
+      notes,
+      createdByUid: actor.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  batch.set(
+    auditRef,
+    buildAuditDoc({
+      entityType: 'valuation',
+      entityId: WORKSPACE_ID,
+      action: existing ? 'update' : 'create',
+      summary: `Atualizado cabeçalho da Compra de Estoque "${title}" (${input.referenceDate ? formatDateBR(input.referenceDate) : 'sem data'})`,
+      actor,
+      changedFields: ['title', 'referenceDate', 'notes'],
+    })
+  );
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `stock_valuations/${WORKSPACE_ID}`);
+  }
+}
+
+export async function seedStockValuationCatalogWithAudit(
+  actor: ActorContext,
+  existingHeader: StockValuation | null,
+  referenceDate: string
+): Promise<void> {
+  if (referenceDate && !VALIDATION_LIMITS.ISO_DATE_REGEX.test(referenceDate)) {
+    throw new Error('Informe uma data de referência válida.');
+  }
+
+  const chunkSize = 400;
+  const chunks: typeof RESTAURANT_INVENTORY_SEED[] = [];
+  for (let i = 0; i < RESTAURANT_INVENTORY_SEED.length; i += chunkSize) {
+    chunks.push(RESTAURANT_INVENTORY_SEED.slice(i, i + chunkSize));
+  }
+
+  for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
+    const chunk = chunks[cIdx];
+    const batch = writeBatch(db);
+
+    if (cIdx === 0) {
+      if (!existingHeader) {
+        batch.set(doc(db, 'stock_valuations', WORKSPACE_ID), {
+          workspaceId: WORKSPACE_ID,
+          title: 'Compra de Estoque — Creps Urca',
+          referenceDate: referenceDate || getTodayIsoDate(),
+          notes: 'Levantamento de precificação para transferência do estoque existente.',
+          createdByUid: actor.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      batch.set(
+        doc(collection(db, 'audit_logs')),
+        buildAuditDoc({
+          entityType: 'valuation',
+          entityId: WORKSPACE_ID,
+          action: 'create',
+          summary: `Carregados ${RESTAURANT_INVENTORY_SEED.length} ingredientes na aba Compra de Estoque`,
+          actor,
+          changedFields: ['restaurant_valuation_seed'],
+        })
+      );
+    }
+
+    chunk.forEach((item, idx) => {
+      const ref = doc(collection(db, 'stock_valuation_items'));
+      batch.set(ref, {
+        workspaceId: WORKSPACE_ID,
+        valuationId: WORKSPACE_ID,
+        name: sanitizeText(item.name, VALIDATION_LIMITS.INVENTORY_NAME_MAX),
+        category: item.category,
+        unit: normalizeSeedUnitToValuationUnit(item.unit),
+        unitCost: 0,
+        stockQty: 0,
+        sortOrder: cIdx * chunkSize + idx + 1,
+        createdByUid: actor.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'stock_valuation_items');
+    }
+  }
+}
+
+export async function saveStockValuationBatchWithAudit(
+  actor: ActorContext,
+  updates: Array<{
+    existing: StockValuationItem;
+    unit: StockValuationUnit;
+    unitCost: number;
+    stockQty: number;
+  }>,
+  newGrandTotal: number
+): Promise<void> {
+  if (updates.length === 0) return;
+
+  const chunks: typeof updates[] = [];
+  for (let i = 0; i < updates.length; i += 400) {
+    chunks.push(updates.slice(i, i + 400));
+  }
+
+  for (const chunk of chunks) {
+    const batch = writeBatch(db);
+    for (const row of chunk) {
+      const err = validateStockValuationItemPayload({
+        name: row.existing.name,
+        category: row.existing.category,
+        unit: row.unit,
+        unitCost: row.unitCost,
+        stockQty: row.stockQty,
+      });
+      if (err) throw new Error(`${row.existing.name}: ${err}`);
+
+      batch.update(doc(db, 'stock_valuation_items', row.existing.id), {
+        unit: row.unit,
+        unitCost: Math.round(row.unitCost * 100) / 100,
+        stockQty: Math.round(row.stockQty * 1000) / 1000,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.set(
+      doc(collection(db, 'audit_logs')),
+      buildAuditDoc({
+        entityType: 'valuation',
+        entityId: WORKSPACE_ID,
+        action: 'update',
+        summary: `Atualizada precificação de ${chunk.length} item(ns) na Compra de Estoque (Total: ${formatCurrencyBRL(newGrandTotal)})`,
+        actor,
+        changedFields: ['unit', 'unitCost', 'stockQty'],
+        amount: Math.min(Math.round(newGrandTotal * 100) / 100, VALIDATION_LIMITS.PAYMENT_AMOUNT_MAX),
+      })
+    );
+
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, 'stock_valuation_items');
+    }
+  }
+}
+
+export async function createStockValuationItemWithAudit(
+  actor: ActorContext,
+  existingHeader: StockValuation | null,
+  input: {
+    name: string;
+    category: InventoryCategory;
+    unit: StockValuationUnit;
+    unitCost: number;
+    stockQty: number;
+    sortOrder: number;
+  }
+): Promise<string> {
+  const err = validateStockValuationItemPayload(input);
+  if (err) throw new Error(err);
+
+  const ref = doc(collection(db, 'stock_valuation_items'));
+  const batch = writeBatch(db);
+  const name = sanitizeText(input.name, VALIDATION_LIMITS.INVENTORY_NAME_MAX);
+  const unitCost = Math.round(input.unitCost * 100) / 100;
+  const stockQty = Math.round(input.stockQty * 1000) / 1000;
+  const lineTotal = calculateStockValuationLineValue(input.unit, unitCost, stockQty);
+
+  if (!existingHeader) {
+    batch.set(doc(db, 'stock_valuations', WORKSPACE_ID), {
+      workspaceId: WORKSPACE_ID,
+      title: 'Compra de Estoque — Creps Urca',
+      referenceDate: getTodayIsoDate(),
+      notes: 'Levantamento de precificação para transferência do estoque existente.',
+      createdByUid: actor.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  batch.set(ref, {
+    workspaceId: WORKSPACE_ID,
+    valuationId: WORKSPACE_ID,
+    name,
+    category: input.category,
+    unit: input.unit,
+    unitCost,
+    stockQty,
+    sortOrder: input.sortOrder,
+    createdByUid: actor.uid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.set(
+    doc(collection(db, 'audit_logs')),
+    buildAuditDoc({
+      entityType: 'valuation',
+      entityId: ref.id,
+      action: 'create',
+      summary: `Incluído "${name}" (${input.category}) na Compra de Estoque (${formatCurrencyBRL(lineTotal)})`,
+      actor,
+      changedFields: ['name', 'category', 'unit', 'unitCost', 'stockQty'],
+      amount: Math.min(lineTotal, VALIDATION_LIMITS.PAYMENT_AMOUNT_MAX),
+    })
+  );
+
+  try {
+    await batch.commit();
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `stock_valuation_items/${ref.id}`);
+  }
+}
+
+export async function deleteStockValuationItemWithAudit(
+  actor: ActorContext,
+  item: StockValuationItem
+): Promise<void> {
+  const batch = writeBatch(db);
+  const lineTotal = calculateStockValuationLineValue(item.unit, item.unitCost, item.stockQty);
+
+  batch.delete(doc(db, 'stock_valuation_items', item.id));
+  batch.set(
+    doc(collection(db, 'audit_logs')),
+    buildAuditDoc({
+      entityType: 'valuation',
+      entityId: item.id,
+      action: 'delete',
+      summary: `Removido "${item.name}" (${item.category}) da Compra de Estoque`,
+      actor,
+      changedFields: ['deleted'],
+      amount: Math.min(lineTotal, VALIDATION_LIMITS.PAYMENT_AMOUNT_MAX),
+    })
+  );
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `stock_valuation_items/${item.id}`);
   }
 }

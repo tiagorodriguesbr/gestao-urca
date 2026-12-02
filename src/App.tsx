@@ -20,6 +20,7 @@ import {
 import {
   BarChart3,
   Bell,
+  Calculator,
   CheckSquare,
   CreditCard,
   History,
@@ -47,16 +48,21 @@ import {
   createInventoryItemWithAudit,
   createInventoryPeriodWithItemsAndAudit,
   createPaymentWithAudit,
+  createStockValuationItemWithAudit,
   createTaskWithAudit,
   createUserProfileWithAudit,
   deleteInventoryItemWithAudit,
   deletePaymentWithAudit,
+  deleteStockValuationItemWithAudit,
   deleteTaskWithAudit,
   deleteUserProfileWithAudit,
   ensureBootstrappedAdminProfile,
   importStarterChecklistPack,
   reviewInventoryPeriodWithAudit,
   saveInventoryBatchCountsWithAudit,
+  saveStockValuationBatchWithAudit,
+  saveStockValuationHeaderWithAudit,
+  seedStockValuationCatalogWithAudit,
   submitInventoryForValidationWithAudit,
   syncInventoryBaseFromPreviousMonthWithAudit,
   updateInventoryPeriodDatesAndValidationWithAudit,
@@ -86,6 +92,8 @@ import {
   type InventoryPeriod,
   type PartnerRecord,
   type RealtimeAlert,
+  type StockValuation,
+  type StockValuationItem,
   type TransitionPayment,
   type TransitionTask,
   type UserProfile,
@@ -97,6 +105,7 @@ import { DashboardView } from './components/DashboardView';
 import { ChecklistView } from './components/ChecklistView';
 import { PaymentsView } from './components/PaymentsView';
 import { InventoryView } from './components/InventoryView';
+import { StockValuationView } from './components/StockValuationView';
 import { ReportsView } from './components/ReportsView';
 import { AuditLogsView } from './components/AuditLogsView';
 import { TeamUsersView } from './components/TeamUsersView';
@@ -106,6 +115,7 @@ type AppTab =
   | 'checklist'
   | 'payments'
   | 'inventory'
+  | 'valuation'
   | 'reports'
   | 'audit'
   | 'team';
@@ -116,6 +126,8 @@ type FirestoreListenerKey =
   | 'partners'
   | 'inventoryPeriods'
   | 'inventoryItems'
+  | 'stockValuation'
+  | 'stockValuationItems'
   | 'audit'
   | 'users';
 
@@ -125,6 +137,8 @@ const FIRESTORE_LISTENER_LABELS: Record<FirestoreListenerKey, string> = {
   partners: 'Sócios',
   inventoryPeriods: 'Períodos de inventário',
   inventoryItems: 'Itens de inventário',
+  stockValuation: 'Cabeçalho Compra de Estoque',
+  stockValuationItems: 'Itens Compra de Estoque',
   audit: 'Auditoria',
   users: 'Equipe',
 };
@@ -134,6 +148,7 @@ const TAB_TITLES: Record<AppTab, string> = {
   checklist: 'Checklist de Transição',
   payments: 'Pagamentos Realizados',
   inventory: 'Inventário de Estoque',
+  valuation: 'Compra de Estoque',
   reports: 'Relatórios & Exportação',
   audit: 'Logs de Auditoria',
   team: 'Equipe & Acessos',
@@ -198,6 +213,9 @@ function MainShell() {
   const [inventoryPeriods, setInventoryPeriods] = useState<InventoryPeriod[]>([]);
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
   const [inventoryLoading, setInventoryLoading] = useState(true);
+  const [stockValuation, setStockValuation] = useState<StockValuation | null>(null);
+  const [stockValuationItems, setStockValuationItems] = useState<StockValuationItem[]>([]);
+  const [stockValuationLoading, setStockValuationLoading] = useState(true);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [auditLoading, setAuditLoading] = useState(true);
   const [teamUsers, setTeamUsers] = useState<UserProfile[]>([]);
@@ -375,7 +393,7 @@ function MainShell() {
   const canViewTab = useCallback(
     (tab: AppTab): boolean => {
       if (isFullAdmin) return true;
-      if (tab === 'audit' || tab === 'team') return false;
+      if (tab === 'audit' || tab === 'team' || tab === 'valuation') return false;
       return gerenteAllowedTabs.includes(tab);
     },
     [isFullAdmin, gerenteAllowedTabs]
@@ -407,6 +425,8 @@ function MainShell() {
       setPartners([]);
       setInventoryPeriods([]);
       setInventoryItems([]);
+      setStockValuation(null);
+      setStockValuationItems([]);
       setAuditLogs([]);
       setTeamUsers([]);
       setFirestoreLoadErrors({});
@@ -628,6 +648,8 @@ function MainShell() {
 
     let unsubAudit: (() => void) | null = null;
     let unsubUsers: (() => void) | null = null;
+    let unsubValuation: (() => void) | null = null;
+    let unsubValuationItems: (() => void) | null = null;
 
     if (isFullAdmin) {
       setAuditLoading(true);
@@ -687,13 +709,66 @@ function MainShell() {
           reportListenerError('users', error, 'users');
         }
       );
+
+      setStockValuationLoading(true);
+      clearListenerError('stockValuation');
+      unsubValuation = onSnapshot(
+        doc(db, 'stock_valuations', WORKSPACE_ID),
+        { includeMetadataChanges: true },
+        (snap) => {
+          if (snap.exists()) {
+            setStockValuation({
+              id: snap.id,
+              ...(snap.data() as Omit<StockValuation, 'id'>),
+              hasPendingWrites: snap.metadata.hasPendingWrites,
+            });
+          } else {
+            setStockValuation(null);
+          }
+          clearListenerError('stockValuation');
+        },
+        (error) => {
+          setStockValuation(null);
+          reportListenerError('stockValuation', error, `stock_valuations/${WORKSPACE_ID}`);
+        }
+      );
+
+      clearListenerError('stockValuationItems');
+      const valuationItemsQuery = query(
+        collection(db, 'stock_valuation_items'),
+        where('workspaceId', '==', WORKSPACE_ID)
+      );
+      unsubValuationItems = onSnapshot(
+        valuationItemsQuery,
+        { includeMetadataChanges: true },
+        (snapshot) => {
+          const list: StockValuationItem[] = snapshot.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<StockValuationItem, 'id'>),
+            hasPendingWrites: d.metadata.hasPendingWrites,
+          }));
+          setStockValuationItems(list);
+          setStockValuationLoading(false);
+          clearListenerError('stockValuationItems');
+        },
+        (error) => {
+          setStockValuationLoading(false);
+          setStockValuationItems([]);
+          reportListenerError('stockValuationItems', error, 'stock_valuation_items');
+        }
+      );
     } else {
       setAuditLogs([]);
       setTeamUsers([]);
+      setStockValuation(null);
+      setStockValuationItems([]);
       setAuditLoading(false);
       setUsersLoading(false);
+      setStockValuationLoading(false);
       clearListenerError('audit');
       clearListenerError('users');
+      clearListenerError('stockValuation');
+      clearListenerError('stockValuationItems');
     }
 
     return () => {
@@ -704,6 +779,8 @@ function MainShell() {
       unsubInventoryItems();
       if (unsubAudit) unsubAudit();
       if (unsubUsers) unsubUsers();
+      if (unsubValuation) unsubValuation();
+      if (unsubValuationItems) unsubValuationItems();
     };
   }, [
     authReady,
@@ -920,6 +997,7 @@ function MainShell() {
     { id: 'checklist', label: 'Checklist', icon: CheckSquare },
     { id: 'payments', label: 'Pagamentos', icon: CreditCard },
     { id: 'inventory', label: 'Inventário', icon: Package },
+    { id: 'valuation', label: 'Compra de Estoque', icon: Calculator },
     { id: 'reports', label: 'Relatórios', icon: BarChart3 },
     { id: 'audit', label: 'Auditoria', icon: History },
     { id: 'team', label: 'Equipe', icon: Users },
@@ -1293,6 +1371,30 @@ function MainShell() {
               }}
               onDeleteItem={async (period, item) => {
                 await deleteInventoryItemWithAudit(actor, period, item);
+              }}
+              requestConfirmation={requestConfirmation}
+            />
+          )}
+
+          {activeTab === 'valuation' && isFullAdmin && (
+            <StockValuationView
+              valuation={stockValuation}
+              items={stockValuationItems}
+              loading={stockValuationLoading}
+              onSaveHeader={async (input) => {
+                await saveStockValuationHeaderWithAudit(actor, stockValuation, input);
+              }}
+              onSeedCatalog={async (referenceDate) => {
+                await seedStockValuationCatalogWithAudit(actor, stockValuation, referenceDate);
+              }}
+              onSaveBatch={async (updates, newGrandTotal) => {
+                await saveStockValuationBatchWithAudit(actor, updates, newGrandTotal);
+              }}
+              onCreateItem={async (input) => {
+                await createStockValuationItemWithAudit(actor, stockValuation, input);
+              }}
+              onDeleteItem={async (item) => {
+                await deleteStockValuationItemWithAudit(actor, item);
               }}
               requestConfirmation={requestConfirmation}
             />

@@ -93,6 +93,9 @@ export const INVENTORY_CATEGORIES = [
 ] as const;
 export type InventoryCategory = (typeof INVENTORY_CATEGORIES)[number];
 
+export const STOCK_VALUATION_UNITS = ['kg', 'gr', 'un'] as const;
+export type StockValuationUnit = (typeof STOCK_VALUATION_UNITS)[number];
+
 // Synchronized verbatim with firebase-blueprint.json bounds
 export const VALIDATION_LIMITS = {
   ID_REGEX: /^[a-zA-Z0-9_-]+$/,
@@ -115,6 +118,10 @@ export const VALIDATION_LIMITS = {
   INVENTORY_QTY_MAX: 1000000,
   INVENTORY_NOTES_MAX: 300,
   INVENTORY_REJECTION_MAX: 300,
+  VALUATION_TITLE_MIN: 2,
+  VALUATION_TITLE_MAX: 120,
+  VALUATION_NOTES_MAX: 400,
+  VALUATION_COST_MAX: 1000000,
   MONTH_KEY_REGEX: /^\d{4}-\d{2}$/,
   AUDIT_SUMMARY_MAX: 300,
 } as const;
@@ -236,10 +243,38 @@ export interface InventoryItem {
   hasPendingWrites?: boolean;
 }
 
+export interface StockValuation {
+  id: string;
+  workspaceId: typeof WORKSPACE_ID;
+  title: string;
+  referenceDate: string;
+  notes: string;
+  createdByUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  hasPendingWrites?: boolean;
+}
+
+export interface StockValuationItem {
+  id: string;
+  workspaceId: typeof WORKSPACE_ID;
+  valuationId: string;
+  name: string;
+  category: InventoryCategory;
+  unit: StockValuationUnit;
+  unitCost: number;
+  stockQty: number;
+  sortOrder: number;
+  createdByUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  hasPendingWrites?: boolean;
+}
+
 export interface AuditLog {
   id: string;
   workspaceId: typeof WORKSPACE_ID;
-  entityType: 'task' | 'payment' | 'user' | 'inventory' | 'partner' | 'system';
+  entityType: 'task' | 'payment' | 'user' | 'inventory' | 'valuation' | 'partner' | 'system';
   entityId: string;
   action: 'create' | 'update' | 'delete';
   summary: string;
@@ -356,6 +391,51 @@ export function validateInventoryItemPayload(input: {
   }
   if (input.notes.trim().length > VALIDATION_LIMITS.INVENTORY_NOTES_MAX) {
     return `Observação deve ter no máximo ${VALIDATION_LIMITS.INVENTORY_NOTES_MAX} caracteres.`;
+  }
+  return null;
+}
+
+export function normalizeSeedUnitToValuationUnit(rawUnit: string): StockValuationUnit {
+  const clean = rawUnit.trim().toLowerCase();
+  if (clean === 'kg') return 'kg';
+  if (clean === 'gr' || clean === 'g') return 'gr';
+  return 'un';
+}
+
+export function calculateStockValuationLineValue(
+  unit: StockValuationUnit,
+  unitCost: number,
+  stockQty: number
+): number {
+  if (!Number.isFinite(unitCost) || !Number.isFinite(stockQty) || unitCost < 0 || stockQty < 0) {
+    return 0;
+  }
+  const raw = unit === 'gr' ? (stockQty / 1000) * unitCost : stockQty * unitCost;
+  return Math.round(raw * 100) / 100;
+}
+
+export function validateStockValuationItemPayload(input: {
+  name: string;
+  category: InventoryCategory;
+  unit: StockValuationUnit;
+  unitCost: number;
+  stockQty: number;
+}): string | null {
+  const name = input.name.trim();
+  if (name.length < VALIDATION_LIMITS.INVENTORY_NAME_MIN || name.length > VALIDATION_LIMITS.INVENTORY_NAME_MAX) {
+    return `O nome do item deve ter entre ${VALIDATION_LIMITS.INVENTORY_NAME_MIN} e ${VALIDATION_LIMITS.INVENTORY_NAME_MAX} caracteres.`;
+  }
+  if (!INVENTORY_CATEGORIES.includes(input.category)) {
+    return 'Categoria inválida.';
+  }
+  if (!STOCK_VALUATION_UNITS.includes(input.unit)) {
+    return 'Unidade inválida. Escolha kg, gr ou un.';
+  }
+  if (!Number.isFinite(input.unitCost) || input.unitCost < 0 || input.unitCost > VALIDATION_LIMITS.VALUATION_COST_MAX) {
+    return 'Informe um preço de custo válido (>= 0).';
+  }
+  if (!Number.isFinite(input.stockQty) || input.stockQty < 0 || input.stockQty > VALIDATION_LIMITS.INVENTORY_QTY_MAX) {
+    return 'Informe uma quantidade em estoque válida (>= 0).';
   }
   return null;
 }
