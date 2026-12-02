@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Clock,
   FileText,
+  GripVertical,
   Lock,
   Package,
   Plus,
@@ -73,10 +74,12 @@ interface InventoryViewProps {
     period: InventoryPeriod,
     updates: Array<{
       existing: InventoryItem;
+      name: string;
       baseQty: number;
       currentQty: number;
       unit: string;
       notes: string;
+      sortOrder: number;
     }>
   ) => Promise<void>;
   onCreateItem: (
@@ -96,6 +99,7 @@ interface InventoryViewProps {
 }
 
 interface DraftRow {
+  name: string;
   unit: string;
   baseQty: string;
   currentQty: string;
@@ -147,6 +151,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [baseValidatedInput, setBaseValidatedInput] = useState(false);
   const [currentValidatedInput, setCurrentValidatedInput] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, DraftRow>>({});
+  const [orderDraftIds, setOrderDraftIds] = useState<string[] | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [actionBanner, setActionBanner] = useState<string | null>(null);
 
@@ -222,6 +229,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   // Clear drafts when switching months
   useEffect(() => {
     setDrafts({});
+    setOrderDraftIds(null);
+    setDraggingId(null);
+    setDragOverId(null);
     setActionBanner(null);
   }, [selectedPeriod?.id]);
 
@@ -234,6 +244,26 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         return a.name.localeCompare(b.name, 'pt-BR');
       });
   }, [items, selectedPeriod]);
+
+  const orderedItems = useMemo(() => {
+    if (!orderDraftIds) return periodItems;
+    const byId = new Map(periodItems.map((i) => [i.id, i]));
+    const seen = new Set<string>();
+    const arranged: InventoryItem[] = [];
+    for (const id of orderDraftIds) {
+      const found = byId.get(id);
+      if (found && !seen.has(id)) {
+        arranged.push(found);
+        seen.add(id);
+      }
+    }
+    for (const item of periodItems) {
+      if (!seen.has(item.id)) {
+        arranged.push(item);
+      }
+    }
+    return arranged;
+  }, [periodItems, orderDraftIds]);
 
   const previousPeriodItems = useMemo(() => {
     if (!previousPeriod) return [];
@@ -251,6 +281,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         const b = parseNum(draft.baseQty);
         const c = parseNum(draft.currentQty);
         const same =
+          draft.name.trim() === item.name &&
           draft.unit === item.unit &&
           draft.notes === item.notes &&
           b === item.baseQty &&
@@ -261,6 +292,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     });
   }, [periodItems]);
 
+  // Clear orderDraftIds once Firestore reflects the saved sortOrder
+  useEffect(() => {
+    if (!orderDraftIds) return;
+    const allCommitted = orderedItems.every((item, idx) => item.sortOrder === idx + 1);
+    if (allCommitted) {
+      setOrderDraftIds(null);
+    }
+  }, [orderedItems, orderDraftIds]);
+
   const isPeriodEditable = Boolean(
     canEdit &&
       selectedPeriod &&
@@ -269,68 +309,83 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
   const getRowValues = (item: InventoryItem) => {
     const draft = drafts[item.id];
+    const name = draft ? draft.name : item.name;
     const unit = draft ? draft.unit : item.unit;
     const baseStr = draft ? draft.baseQty : String(item.baseQty);
     const currentStr = draft ? draft.currentQty : String(item.currentQty);
     const notes = draft ? draft.notes : item.notes;
     const baseNum = parseNum(baseStr);
     const currentNum = parseNum(currentStr);
-    return { unit, baseStr, currentStr, notes, baseNum, currentNum };
+    return { name, unit, baseStr, currentStr, notes, baseNum, currentNum };
   };
 
   const dirtyUpdates = useMemo(() => {
     const list: Array<{
       existing: InventoryItem;
+      name: string;
       baseQty: number;
       currentQty: number;
       unit: string;
       notes: string;
+      sortOrder: number;
     }> = [];
-    for (const item of periodItems) {
+
+    orderedItems.forEach((item, index) => {
+      const nextSortOrder = index + 1;
       const draft = drafts[item.id];
-      if (!draft) continue;
-      const b = parseNum(draft.baseQty);
-      const c = parseNum(draft.currentQty);
-      const cleanUnit = draft.unit.trim() || item.unit;
-      const cleanNotes = draft.notes.trim();
+      const orderChanged = orderDraftIds !== null && nextSortOrder !== item.sortOrder;
+      if (!draft && !orderChanged) return;
+
+      const cleanName = (draft ? draft.name : item.name).trim();
+      const b = draft ? parseNum(draft.baseQty) : item.baseQty;
+      const c = draft ? parseNum(draft.currentQty) : item.currentQty;
+      const cleanUnit = (draft ? draft.unit : item.unit).trim();
+      const cleanNotes = (draft ? draft.notes : item.notes).trim();
+
       if (
+        !cleanName ||
+        !cleanUnit ||
         Number.isNaN(b) ||
         Number.isNaN(c) ||
+        cleanName !== item.name ||
         b !== item.baseQty ||
         c !== item.currentQty ||
         cleanUnit !== item.unit ||
-        cleanNotes !== item.notes
+        cleanNotes !== item.notes ||
+        orderChanged
       ) {
         list.push({
           existing: item,
+          name: cleanName,
           baseQty: b,
           currentQty: c,
           unit: cleanUnit,
           notes: cleanNotes,
+          sortOrder: nextSortOrder,
         });
       }
-    }
+    });
     return list;
-  }, [periodItems, drafts]);
+  }, [orderedItems, drafts, orderDraftIds]);
 
   const filteredItems = useMemo(() => {
-    return periodItems.filter((item) => {
+    return orderedItems.filter((item) => {
       if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
-      const { baseNum, currentNum } = getRowValues(item);
+      const { name, notes, baseNum, currentNum } = getRowValues(item);
       if (statusFilter === 'filled' && baseNum === 0 && currentNum === 0) return false;
       if (statusFilter === 'changed' && baseNum === currentNum) return false;
       if (statusFilter === 'zero' && (baseNum !== 0 || currentNum !== 0)) return false;
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
         return (
-          item.name.toLowerCase().includes(q) ||
+          name.toLowerCase().includes(q) ||
           item.category.toLowerCase().includes(q) ||
-          item.notes.toLowerCase().includes(q)
+          notes.toLowerCase().includes(q)
         );
       }
       return true;
     });
-  }, [periodItems, categoryFilter, statusFilter, searchTerm, drafts]);
+  }, [orderedItems, categoryFilter, statusFilter, searchTerm, drafts]);
 
   const summary = useMemo(() => {
     const total = periodItems.length;
@@ -419,6 +474,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     if (!isPeriodEditable) return;
     setDrafts((prev) => {
       const current = prev[item.id] || {
+        name: item.name,
         unit: item.unit,
         baseQty: String(item.baseQty),
         currentQty: String(item.currentQty),
@@ -429,6 +485,26 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         [item.id]: { ...current, ...patch },
       };
     });
+  };
+
+  const reorderByIds = (sourceId: string, targetId: string) => {
+    if (!isPeriodEditable || sourceId === targetId) return;
+    const ids = orderedItems.map((i) => i.id);
+    const fromIdx = ids.indexOf(sourceId);
+    const toIdx = ids.indexOf(targetId);
+    if (fromIdx === -1 || toIdx === -1) return;
+    const next = [...ids];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    setOrderDraftIds(next);
+  };
+
+  const moveItemInFiltered = (itemId: string, direction: -1 | 1) => {
+    if (!isPeriodEditable) return;
+    const idx = filteredItems.findIndex((i) => i.id === itemId);
+    const targetIdx = idx + direction;
+    if (idx === -1 || targetIdx < 0 || targetIdx >= filteredItems.length) return;
+    reorderByIds(itemId, filteredItems[targetIdx].id);
   };
 
   const handleSaveDatesAndValidation = () => {
@@ -522,7 +598,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         Number.isNaN(u.currentQty) ||
         Boolean(
           validateInventoryItemPayload({
-            name: u.existing.name,
+            name: u.name,
             category: u.existing.category,
             unit: u.unit,
             baseQty: u.baseQty,
@@ -533,14 +609,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     );
     if (invalid) {
       setFormError(
-        `Verifique os valores informados em "${invalid.existing.name}". Utilize números maiores ou iguais a zero.`
+        `Verifique o nome e os valores informados em "${invalid.name || invalid.existing.name}". O nome é obrigatório e as quantidades devem ser maiores ou iguais a zero.`
       );
       return;
     }
     setFormError(null);
 
     requestConfirmation({
-      title: `Confirmar Contagem (${formatMonthKeyBR(selectedPeriod.monthKey)})`,
+      title: `Confirmar Alterações (${formatMonthKeyBR(selectedPeriod.monthKey)})`,
       description: `Deseja salvar as alterações de ${dirtyUpdates.length} item(ns) neste inventário mensal?`,
       details: [
         { label: 'Mês', value: formatMonthKeyBR(selectedPeriod.monthKey) },
@@ -554,10 +630,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           value: currentDateInput ? formatDateBR(currentDateInput) : 'Não definida',
         },
       ],
-      confirmLabel: 'Salvar Contagem',
+      confirmLabel: 'Salvar Alterações',
       tone: 'primary',
       onConfirm: async () => {
         await onSaveBatchCounts(selectedPeriod, dirtyUpdates);
+        setOrderDraftIds(null);
       },
     });
   };
@@ -664,6 +741,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     if (!isPeriodEditable || !selectedPeriod) return;
     const baseNum = parseNum(newBaseQty);
     const currentNum = parseNum(newCurrentQty);
+    const maxSortOrder = orderedItems.reduce(
+      (max, item) => Math.max(max, item.sortOrder),
+      orderedItems.length
+    );
     const payload = {
       name: newName,
       category: newCategory,
@@ -671,7 +752,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       baseQty: baseNum,
       currentQty: currentNum,
       notes: newNotes,
-      sortOrder: periodItems.length + 1,
+      sortOrder: maxSortOrder + 1,
     };
     const err = validateInventoryItemPayload(payload);
     if (err) {
@@ -747,7 +828,20 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       pdfMode === 'all' ? [...INVENTORY_CATEGORIES] : pdfSelectedCategories;
     if (chosenCats.length === 0) return;
 
-    const exportItems = periodItems.filter((item) => chosenCats.includes(item.category));
+    const exportItems = orderedItems
+      .filter((item) => chosenCats.includes(item.category))
+      .map((item, idx) => {
+        const row = getRowValues(item);
+        return {
+          ...item,
+          name: row.name.trim() || item.name,
+          unit: row.unit.trim() || item.unit,
+          baseQty: Number.isNaN(row.baseNum) ? item.baseQty : row.baseNum,
+          currentQty: Number.isNaN(row.currentNum) ? item.currentQty : row.currentNum,
+          notes: row.notes.trim(),
+          sortOrder: idx + 1,
+        };
+      });
     const selectedCategoriesLabel =
       pdfMode === 'all' || chosenCats.length === INVENTORY_CATEGORIES.length
         ? 'Todas as categorias (10)'
@@ -1240,7 +1334,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 text-xs font-medium text-slate-500 dark:text-slate-400">
-                    <th className="py-3 px-4">Ingrediente / Item</th>
+                    {isPeriodEditable && (
+                      <th className="py-3 px-2 w-9 text-center" title="Arraste para reordenar">
+                        <span className="sr-only">Ordem</span>
+                      </th>
+                    )}
+                    <th className="py-3 px-4 min-w-[220px]">Ingrediente / Item</th>
                     <th className="py-3 px-4">Categoria</th>
                     <th className="py-3 px-4 w-24">Unid.</th>
                     <th className="py-3 px-4 text-right w-40">
@@ -1293,23 +1392,108 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       !Number.isNaN(row.baseNum) && !Number.isNaN(row.currentNum)
                         ? Math.round((row.currentNum - row.baseNum) * 1000) / 1000
                         : 0;
-                    const isDirty = Boolean(drafts[item.id]);
+                    const orderIdx = orderedItems.findIndex((i) => i.id === item.id);
+                    const isOrderChanged =
+                      orderDraftIds !== null && orderIdx !== -1 && orderIdx + 1 !== item.sortOrder;
+                    const isDirty = Boolean(drafts[item.id]) || isOrderChanged;
+                    const isDragging = draggingId === item.id;
+                    const isDragTarget = dragOverId === item.id && draggingId !== item.id;
 
                     return (
                       <tr
                         key={item.id}
-                        className={`transition-colors ${
-                          isDirty
+                        onDragOver={(e) => {
+                          if (!isPeriodEditable || !draggingId || draggingId === item.id) return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          if (dragOverId !== item.id) setDragOverId(item.id);
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverId === item.id) setDragOverId(null);
+                        }}
+                        onDrop={(e) => {
+                          if (!isPeriodEditable) return;
+                          e.preventDefault();
+                          const sourceId = draggingId || e.dataTransfer.getData('text/plain');
+                          if (sourceId && sourceId !== item.id) {
+                            reorderByIds(sourceId, item.id);
+                          }
+                          setDraggingId(null);
+                          setDragOverId(null);
+                        }}
+                        onDragEnd={() => {
+                          setDraggingId(null);
+                          setDragOverId(null);
+                        }}
+                        className={`transition-colors ${isDragging ? 'opacity-45' : ''} ${
+                          isDragTarget
+                            ? 'border-t-2 border-t-teal-600 bg-teal-50/70 dark:bg-teal-950/40'
+                            : isDirty
                             ? 'bg-teal-50/40 dark:bg-teal-950/20'
                             : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
                         }`}
                       >
+                        {isPeriodEditable && (
+                          <td className="py-2.5 px-2 text-center">
+                            <button
+                              type="button"
+                              draggable
+                              onDragStart={(e) => {
+                                setDraggingId(item.id);
+                                e.dataTransfer.effectAllowed = 'move';
+                                e.dataTransfer.setData('text/plain', item.id);
+                                const rowEl = e.currentTarget.closest('tr');
+                                if (rowEl && e.dataTransfer.setDragImage) {
+                                  e.dataTransfer.setDragImage(rowEl, 24, 20);
+                                }
+                              }}
+                              onDragEnd={() => {
+                                setDraggingId(null);
+                                setDragOverId(null);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'ArrowUp') {
+                                  e.preventDefault();
+                                  moveItemInFiltered(item.id, -1);
+                                } else if (e.key === 'ArrowDown') {
+                                  e.preventDefault();
+                                  moveItemInFiltered(item.id, 1);
+                                }
+                              }}
+                              title="Arraste para reordenar ou use as setas ↑ / ↓"
+                              aria-label={`Reordenar ${row.name || item.name}`}
+                              className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-grab active:cursor-grabbing"
+                            >
+                              <GripVertical className="w-4 h-4" />
+                            </button>
+                          </td>
+                        )}
                         <td className="py-2.5 px-4 font-medium text-slate-900 dark:text-slate-100">
-                          {item.name}
-                          {item.hasPendingWrites && (
-                            <span className="ml-2 text-[11px] text-amber-600 dark:text-amber-400">
-                              · Pendente
-                            </span>
+                          {isPeriodEditable ? (
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                maxLength={VALIDATION_LIMITS.INVENTORY_NAME_MAX}
+                                value={row.name}
+                                onChange={(e) => updateDraft(item, { name: e.target.value })}
+                                aria-label={`Nome do item ${item.name}`}
+                                className="w-full min-w-[180px] px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium text-slate-900 dark:text-slate-100 focus:border-teal-600 focus:outline-none"
+                              />
+                              {item.hasPendingWrites && (
+                                <span className="text-[11px] text-amber-600 dark:text-amber-400 shrink-0">
+                                  · Pendente
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <>
+                              {item.name}
+                              {item.hasPendingWrites && (
+                                <span className="ml-2 text-[11px] text-amber-600 dark:text-amber-400">
+                                  · Pendente
+                                </span>
+                              )}
+                            </>
                           )}
                         </td>
                         <td className="py-2.5 px-4 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
@@ -1414,12 +1598,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           {isPeriodEditable && dirtyUpdates.length > 0 && (
             <div className="sticky bottom-4 z-20 flex items-center justify-between gap-4 px-5 py-3.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white shadow-lg border border-slate-700">
               <span className="text-xs font-medium">
-                {dirtyUpdates.length} item(ns) com contagem alterada pendente de gravação
+                {dirtyUpdates.length} item(ns) alterado(s) aguardando gravação
               </span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setDrafts({})}
+                  onClick={() => {
+                    setDrafts({});
+                    setOrderDraftIds(null);
+                  }}
                   className="px-3 py-1.5 rounded-lg border border-slate-600 text-xs font-medium text-slate-200 hover:bg-slate-700"
                 >
                   Descartar
@@ -1430,7 +1617,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   className="inline-flex items-center gap-2 px-4 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold"
                 >
                   <Save className="w-3.5 h-3.5" />
-                  Salvar Contagem
+                  Salvar Alterações ({dirtyUpdates.length})
                 </button>
               </div>
             </div>

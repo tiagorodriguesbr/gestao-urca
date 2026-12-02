@@ -3,6 +3,7 @@ import {
   Calculator,
   FileSpreadsheet,
   FileText,
+  GripVertical,
   Plus,
   Save,
   Search,
@@ -43,9 +44,11 @@ interface StockValuationViewProps {
   onSaveBatch: (
     updates: Array<{
       existing: StockValuationItem;
+      name: string;
       unit: StockValuationUnit;
       unitCost: number;
       stockQty: number;
+      sortOrder: number;
     }>,
     newGrandTotal: number
   ) => Promise<void>;
@@ -62,6 +65,7 @@ interface StockValuationViewProps {
 }
 
 interface DraftRow {
+  name: string;
   unit: StockValuationUnit;
   unitCost: string;
   stockQty: string;
@@ -100,6 +104,9 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
 
   const [drafts, setDrafts] = useState<Record<string, DraftRow>>({});
+  const [orderDraftIds, setOrderDraftIds] = useState<string[] | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [actionBanner, setActionBanner] = useState<string | null>(null);
 
@@ -134,6 +141,26 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
     });
   }, [items]);
 
+  const orderedItems = useMemo(() => {
+    if (!orderDraftIds) return sortedItems;
+    const byId = new Map(sortedItems.map((i) => [i.id, i]));
+    const seen = new Set<string>();
+    const arranged: StockValuationItem[] = [];
+    for (const id of orderDraftIds) {
+      const found = byId.get(id);
+      if (found && !seen.has(id)) {
+        arranged.push(found);
+        seen.add(id);
+      }
+    }
+    for (const item of sortedItems) {
+      if (!seen.has(item.id)) {
+        arranged.push(item);
+      }
+    }
+    return arranged;
+  }, [sortedItems, orderDraftIds]);
+
   // Prune stale drafts once Firestore commits matching values
   useEffect(() => {
     setDrafts((prev) => {
@@ -145,6 +172,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
         const cost = parseNonNegNumber(draft.unitCost);
         const qty = parseNonNegNumber(draft.stockQty);
         const same =
+          draft.name.trim() === item.name &&
           draft.unit === item.unit &&
           !Number.isNaN(cost) &&
           !Number.isNaN(qty) &&
@@ -158,8 +186,18 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
     });
   }, [sortedItems]);
 
+  // Clear orderDraftIds once Firestore reflects the saved sortOrder
+  useEffect(() => {
+    if (!orderDraftIds) return;
+    const allCommitted = orderedItems.every((item, idx) => item.sortOrder === idx + 1);
+    if (allCommitted) {
+      setOrderDraftIds(null);
+    }
+  }, [orderedItems, orderDraftIds]);
+
   const getRowValues = (item: StockValuationItem) => {
     const draft = drafts[item.id];
+    const name = draft ? draft.name : item.name;
     const unit: StockValuationUnit = draft ? draft.unit : item.unit;
     const unitCostStr = draft ? draft.unitCost : String(item.unitCost);
     const stockQtyStr = draft ? draft.stockQty : String(item.stockQty);
@@ -171,6 +209,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
         : 0;
 
     return {
+      name,
       unit,
       unitCostStr,
       stockQtyStr,
@@ -183,48 +222,62 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
   const dirtyUpdates = useMemo(() => {
     const list: Array<{
       existing: StockValuationItem;
+      name: string;
       unit: StockValuationUnit;
       unitCost: number;
       stockQty: number;
+      sortOrder: number;
     }> = [];
 
-    for (const item of sortedItems) {
+    orderedItems.forEach((item, index) => {
+      const nextSortOrder = index + 1;
       const draft = drafts[item.id];
-      if (!draft) continue;
-      const unitCost = parseNonNegNumber(draft.unitCost);
-      const stockQty = parseNonNegNumber(draft.stockQty);
+      const orderChanged = orderDraftIds !== null && nextSortOrder !== item.sortOrder;
+      if (!draft && !orderChanged) return;
+
+      const cleanName = (draft ? draft.name : item.name).trim();
+      const unit = draft ? draft.unit : item.unit;
+      const unitCost = draft ? parseNonNegNumber(draft.unitCost) : item.unitCost;
+      const stockQty = draft ? parseNonNegNumber(draft.stockQty) : item.stockQty;
       const roundedCost = Number.isNaN(unitCost) ? NaN : Math.round(unitCost * 100) / 100;
       const roundedQty = Number.isNaN(stockQty) ? NaN : Math.round(stockQty * 1000) / 1000;
 
       if (
+        !cleanName ||
         Number.isNaN(roundedCost) ||
         Number.isNaN(roundedQty) ||
-        draft.unit !== item.unit ||
+        cleanName !== item.name ||
+        unit !== item.unit ||
         roundedCost !== Math.round(item.unitCost * 100) / 100 ||
-        roundedQty !== Math.round(item.stockQty * 1000) / 1000
+        roundedQty !== Math.round(item.stockQty * 1000) / 1000 ||
+        orderChanged
       ) {
         list.push({
           existing: item,
-          unit: draft.unit,
+          name: cleanName,
+          unit,
           unitCost: roundedCost,
           stockQty: roundedQty,
+          sortOrder: nextSortOrder,
         });
       }
-    }
+    });
     return list;
-  }, [sortedItems, drafts]);
+  }, [orderedItems, drafts, orderDraftIds]);
 
   const effectiveItems = useMemo(() => {
-    return sortedItems.map((item) => {
+    return orderedItems.map((item, idx) => {
       const row = getRowValues(item);
       return {
         ...item,
+        name: row.name.trim() || item.name,
         unit: row.unit,
         unitCost: Number.isNaN(row.unitCostNum) ? item.unitCost : row.unitCostNum,
         stockQty: Number.isNaN(row.stockQtyNum) ? item.stockQty : row.stockQtyNum,
+        sortOrder: idx + 1,
       };
     });
-  }, [sortedItems, drafts]);
+  }, [orderedItems, drafts]);
 
   const draftGrandTotal = useMemo(() => {
     const raw = effectiveItems.reduce(
@@ -242,7 +295,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
   }, [effectiveItems]);
 
   const filteredItems = useMemo(() => {
-    return sortedItems.filter((item) => {
+    return orderedItems.filter((item) => {
       if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
       const row = getRowValues(item);
       if (statusFilter === 'valued' && row.lineValue <= 0) return false;
@@ -261,13 +314,13 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
         return (
-          item.name.toLowerCase().includes(q) ||
+          row.name.toLowerCase().includes(q) ||
           item.category.toLowerCase().includes(q)
         );
       }
       return true;
     });
-  }, [sortedItems, categoryFilter, statusFilter, searchTerm, drafts]);
+  }, [orderedItems, categoryFilter, statusFilter, searchTerm, drafts]);
 
   const filteredTotal = useMemo(() => {
     const raw = filteredItems.reduce((sum, item) => sum + getRowValues(item).lineValue, 0);
@@ -283,6 +336,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
   const updateDraft = (item: StockValuationItem, patch: Partial<DraftRow>) => {
     setDrafts((prev) => {
       const current = prev[item.id] || {
+        name: item.name,
         unit: item.unit,
         unitCost: String(item.unitCost),
         stockQty: String(item.stockQty),
@@ -292,6 +346,25 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
         [item.id]: { ...current, ...patch },
       };
     });
+  };
+
+  const reorderByIds = (sourceId: string, targetId: string) => {
+    if (sourceId === targetId) return;
+    const ids = orderedItems.map((i) => i.id);
+    const fromIdx = ids.indexOf(sourceId);
+    const toIdx = ids.indexOf(targetId);
+    if (fromIdx === -1 || toIdx === -1) return;
+    const next = [...ids];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    setOrderDraftIds(next);
+  };
+
+  const moveItemInFiltered = (itemId: string, direction: -1 | 1) => {
+    const idx = filteredItems.findIndex((i) => i.id === itemId);
+    const targetIdx = idx + direction;
+    if (idx === -1 || targetIdx < 0 || targetIdx >= filteredItems.length) return;
+    reorderByIds(itemId, filteredItems[targetIdx].id);
   };
 
   const handleSaveHeader = () => {
@@ -368,7 +441,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
         Number.isNaN(u.stockQty) ||
         Boolean(
           validateStockValuationItemPayload({
-            name: u.existing.name,
+            name: u.name,
             category: u.existing.category,
             unit: u.unit,
             unitCost: u.unitCost,
@@ -379,7 +452,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
 
     if (invalid) {
       setFormError(
-        `Verifique o Preço de Custo e a Qtd. em Estoque informados em "${invalid.existing.name}". Utilize números maiores ou iguais a zero.`
+        `Verifique o nome, Preço de Custo e Qtd. em Estoque em "${invalid.name || invalid.existing.name}". O nome é obrigatório e os valores devem ser maiores ou iguais a zero.`
       );
       return;
     }
@@ -388,15 +461,16 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
 
     requestConfirmation({
       title: 'Salvar Alterações da Compra de Estoque',
-      description: `Deseja gravar a precificação e quantidades de ${dirtyUpdates.length} item(ns)?`,
+      description: `Deseja gravar as alterações de ${dirtyUpdates.length} item(ns)?`,
       details: [
         { label: 'Itens alterados', value: `${dirtyUpdates.length} registro(s)` },
         { label: 'Total Consolidado da Compra', value: formatCurrencyBRL(draftGrandTotal) },
       ],
-      confirmLabel: 'Salvar Precificação',
+      confirmLabel: 'Salvar Alterações',
       tone: 'primary',
       onConfirm: async () => {
         await onSaveBatch(dirtyUpdates, draftGrandTotal);
+        setOrderDraftIds(null);
         setActionBanner(
           `Alterações salvas! Valor total atualizado da compra: ${formatCurrencyBRL(draftGrandTotal)}.`
         );
@@ -408,13 +482,17 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
     e.preventDefault();
     const unitCost = parseNonNegNumber(newUnitCost);
     const stockQty = parseNonNegNumber(newStockQty);
+    const maxSortOrder = orderedItems.reduce(
+      (max, item) => Math.max(max, item.sortOrder),
+      orderedItems.length
+    );
     const payload = {
       name: newName,
       category: newCategory,
       unit: newUnit,
       unitCost: Number.isNaN(unitCost) ? -1 : Math.round(unitCost * 100) / 100,
       stockQty: Number.isNaN(stockQty) ? -1 : Math.round(stockQty * 1000) / 1000,
-      sortOrder: sortedItems.length + 1,
+      sortOrder: maxSortOrder + 1,
     };
 
     const err = validateStockValuationItemPayload(payload);
@@ -824,7 +902,10 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 text-xs font-medium text-slate-500 dark:text-slate-400">
-                    <th className="py-3 px-4">Ingrediente / Item</th>
+                    <th className="py-3 px-2 w-9 text-center" title="Arraste para reordenar">
+                      <span className="sr-only">Ordem</span>
+                    </th>
+                    <th className="py-3 px-4 min-w-[220px]">Ingrediente / Item</th>
                     <th className="py-3 px-4">Categoria</th>
                     <th className="py-3 px-4 w-24">Unid.</th>
                     <th className="py-3 px-4 text-right w-44">Preço de Custo</th>
@@ -837,7 +918,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
                   {filteredItems.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={7}
+                        colSpan={8}
                         className="py-8 px-4 text-center text-xs text-slate-500 dark:text-slate-400"
                       >
                         Nenhum ingrediente encontrado para o filtro aplicado.
@@ -846,25 +927,97 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
                   ) : (
                     filteredItems.map((item) => {
                       const row = getRowValues(item);
-                      const isDirty = Boolean(drafts[item.id]);
+                      const orderIdx = orderedItems.findIndex((i) => i.id === item.id);
+                      const isOrderChanged =
+                        orderDraftIds !== null && orderIdx !== -1 && orderIdx + 1 !== item.sortOrder;
+                      const isDirty = Boolean(drafts[item.id]) || isOrderChanged;
+                      const isDragging = draggingId === item.id;
+                      const isDragTarget = dragOverId === item.id && draggingId !== item.id;
                       const costUnitHint = row.unit === 'un' ? '/un' : '/kg';
 
                       return (
                         <tr
                           key={item.id}
-                          className={`transition-colors ${
-                            isDirty
+                          onDragOver={(e) => {
+                            if (!draggingId || draggingId === item.id) return;
+                            e.preventDefault();
+                            e.dataTransfer.dropEffect = 'move';
+                            if (dragOverId !== item.id) setDragOverId(item.id);
+                          }}
+                          onDragLeave={() => {
+                            if (dragOverId === item.id) setDragOverId(null);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            const sourceId = draggingId || e.dataTransfer.getData('text/plain');
+                            if (sourceId && sourceId !== item.id) {
+                              reorderByIds(sourceId, item.id);
+                            }
+                            setDraggingId(null);
+                            setDragOverId(null);
+                          }}
+                          onDragEnd={() => {
+                            setDraggingId(null);
+                            setDragOverId(null);
+                          }}
+                          className={`transition-colors ${isDragging ? 'opacity-45' : ''} ${
+                            isDragTarget
+                              ? 'border-t-2 border-t-teal-600 bg-teal-50/70 dark:bg-teal-950/40'
+                              : isDirty
                               ? 'bg-teal-50/40 dark:bg-teal-950/20'
                               : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
                           }`}
                         >
+                          <td className="py-2.5 px-2 text-center">
+                            <button
+                              type="button"
+                              draggable
+                              onDragStart={(e) => {
+                                setDraggingId(item.id);
+                                e.dataTransfer.effectAllowed = 'move';
+                                e.dataTransfer.setData('text/plain', item.id);
+                                const rowEl = e.currentTarget.closest('tr');
+                                if (rowEl && e.dataTransfer.setDragImage) {
+                                  e.dataTransfer.setDragImage(rowEl, 24, 20);
+                                }
+                              }}
+                              onDragEnd={() => {
+                                setDraggingId(null);
+                                setDragOverId(null);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'ArrowUp') {
+                                  e.preventDefault();
+                                  moveItemInFiltered(item.id, -1);
+                                } else if (e.key === 'ArrowDown') {
+                                  e.preventDefault();
+                                  moveItemInFiltered(item.id, 1);
+                                }
+                              }}
+                              title="Arraste para reordenar ou use as setas ↑ / ↓"
+                              aria-label={`Reordenar ${row.name || item.name}`}
+                              className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-grab active:cursor-grabbing"
+                            >
+                              <GripVertical className="w-4 h-4" />
+                            </button>
+                          </td>
+
                           <td className="py-2.5 px-4 font-medium text-slate-900 dark:text-slate-100">
-                            {item.name}
-                            {item.hasPendingWrites && (
-                              <span className="ml-2 text-[11px] text-amber-600 dark:text-amber-400">
-                                · Pendente
-                              </span>
-                            )}
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                maxLength={VALIDATION_LIMITS.INVENTORY_NAME_MAX}
+                                value={row.name}
+                                onChange={(e) => updateDraft(item, { name: e.target.value })}
+                                aria-label={`Nome do item ${item.name}`}
+                                className="w-full min-w-[180px] px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium text-slate-900 dark:text-slate-100 focus:border-teal-600 focus:outline-none"
+                              />
+                              {item.hasPendingWrites && (
+                                <span className="text-[11px] text-amber-600 dark:text-amber-400 shrink-0">
+                                  · Pendente
+                                </span>
+                              )}
+                            </div>
                           </td>
 
                           <td className="py-2.5 px-4 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
@@ -879,7 +1032,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
                                   unit: e.target.value as StockValuationUnit,
                                 })
                               }
-                              aria-label={`Unidade de ${item.name}`}
+                              aria-label={`Unidade de ${row.name || item.name}`}
                               className="w-20 px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-800 dark:text-slate-100 focus:border-teal-600 focus:outline-none"
                             >
                               {STOCK_VALUATION_UNITS.map((u) => (
@@ -901,7 +1054,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
                                 onChange={(e) =>
                                   updateDraft(item, { unitCost: e.target.value })
                                 }
-                                aria-label={`Preço de custo de ${item.name}`}
+                                aria-label={`Preço de custo de ${row.name || item.name}`}
                                 className="w-24 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-right font-mono tabular-nums text-xs text-slate-900 dark:text-slate-100 focus:border-teal-600 focus:outline-none"
                               />
                               <span className="text-[11px] font-mono text-slate-400 w-6 text-left">
@@ -919,7 +1072,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
                               onChange={(e) =>
                                 updateDraft(item, { stockQty: e.target.value })
                               }
-                              aria-label={`Quantidade em estoque de ${item.name}`}
+                              aria-label={`Quantidade em estoque de ${row.name || item.name}`}
                               className="w-28 px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-right font-mono tabular-nums text-xs text-slate-900 dark:text-slate-100 focus:border-teal-600 focus:outline-none"
                             />
                           </td>
@@ -940,7 +1093,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
                             <button
                               type="button"
                               onClick={() => handleDeleteRow(item)}
-                              aria-label={`Remover ${item.name}`}
+                              aria-label={`Remover ${row.name || item.name}`}
                               className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
                             >
                               <Trash2 className="w-4 h-4" />
@@ -954,7 +1107,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
                 <tfoot className="border-t-2 border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/70">
                   {filteredItems.length < sortedItems.length && (
                     <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300">
-                      <td colSpan={5} className="py-2.5 px-4 text-right font-medium">
+                      <td colSpan={6} className="py-2.5 px-4 text-right font-medium">
                         Subtotal ({filteredItems.length} itens exibidos no filtro)
                       </td>
                       <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
@@ -964,7 +1117,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
                     </tr>
                   )}
                   <tr className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    <td colSpan={5} className="py-3.5 px-4 text-right">
+                    <td colSpan={6} className="py-3.5 px-4 text-right">
                       <span>Total Geral da Compra de Estoque</span>
                       <span className="ml-2 text-xs font-normal text-slate-500 dark:text-slate-400">
                         ({pricedItemsCount} de {sortedItems.length} itens com valor)
@@ -994,7 +1147,10 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setDrafts({})}
+                  onClick={() => {
+                    setDrafts({});
+                    setOrderDraftIds(null);
+                  }}
                   className="px-3 py-1.5 rounded-lg border border-slate-600 text-xs font-medium text-slate-200 hover:bg-slate-700"
                 >
                   Descartar

@@ -997,10 +997,12 @@ export async function saveInventoryBatchCountsWithAudit(
   period: InventoryPeriod,
   updates: Array<{
     existing: InventoryItem;
+    name: string;
     baseQty: number;
     currentQty: number;
     unit: string;
     notes: string;
+    sortOrder: number;
   }>
 ): Promise<void> {
   if (period.status !== 'rascunho' && period.status !== 'recusado') {
@@ -1016,22 +1018,32 @@ export async function saveInventoryBatchCountsWithAudit(
   for (const chunk of chunks) {
     const batch = writeBatch(db);
     for (const row of chunk) {
+      const cleanName = sanitizeText(row.name, VALIDATION_LIMITS.INVENTORY_NAME_MAX);
+      const cleanUnit = sanitizeText(row.unit, VALIDATION_LIMITS.INVENTORY_UNIT_MAX);
+      const cleanNotes = sanitizeText(row.notes, VALIDATION_LIMITS.INVENTORY_NOTES_MAX);
+      const cleanSortOrder = Math.round(row.sortOrder);
+      if (!Number.isFinite(cleanSortOrder) || cleanSortOrder < 0 || cleanSortOrder > 100000) {
+        throw new Error(`${cleanName || row.existing.name}: Ordem inválida.`);
+      }
+
       const err = validateInventoryItemPayload({
-        name: row.existing.name,
+        name: cleanName,
         category: row.existing.category,
-        unit: row.unit,
+        unit: cleanUnit,
         baseQty: row.baseQty,
         currentQty: row.currentQty,
-        notes: row.notes,
+        notes: cleanNotes,
       });
-      if (err) throw new Error(`${row.existing.name}: ${err}`);
+      if (err) throw new Error(`${cleanName || row.existing.name}: ${err}`);
 
       const ref = doc(db, 'inventory_items', row.existing.id);
       batch.update(ref, {
-        unit: sanitizeText(row.unit, VALIDATION_LIMITS.INVENTORY_UNIT_MAX),
+        name: cleanName,
+        unit: cleanUnit,
         baseQty: Math.round(row.baseQty * 1000) / 1000,
         currentQty: Math.round(row.currentQty * 1000) / 1000,
-        notes: sanitizeText(row.notes, VALIDATION_LIMITS.INVENTORY_NOTES_MAX),
+        notes: cleanNotes,
+        sortOrder: cleanSortOrder,
         updatedAt: serverTimestamp(),
       });
     }
@@ -1043,9 +1055,9 @@ export async function saveInventoryBatchCountsWithAudit(
         entityType: 'inventory',
         entityId: period.id,
         action: 'update',
-        summary: `Atualizada contagem de ${chunk.length} item(ns) no inventário (${formatMonthKeyBR(period.monthKey)})`,
+        summary: `Atualizados ${chunk.length} item(ns) no inventário (${formatMonthKeyBR(period.monthKey)})`,
         actor,
-        changedFields: ['baseQty', 'currentQty', 'unit', 'notes'],
+        changedFields: ['name', 'baseQty', 'currentQty', 'unit', 'notes', 'sortOrder'],
       })
     );
 
@@ -1396,9 +1408,11 @@ export async function saveStockValuationBatchWithAudit(
   actor: ActorContext,
   updates: Array<{
     existing: StockValuationItem;
+    name: string;
     unit: StockValuationUnit;
     unitCost: number;
     stockQty: number;
+    sortOrder: number;
   }>,
   newGrandTotal: number
 ): Promise<void> {
@@ -1412,19 +1426,27 @@ export async function saveStockValuationBatchWithAudit(
   for (const chunk of chunks) {
     const batch = writeBatch(db);
     for (const row of chunk) {
+      const cleanName = sanitizeText(row.name, VALIDATION_LIMITS.INVENTORY_NAME_MAX);
+      const cleanSortOrder = Math.round(row.sortOrder);
+      if (!Number.isFinite(cleanSortOrder) || cleanSortOrder < 0 || cleanSortOrder > 100000) {
+        throw new Error(`${cleanName || row.existing.name}: Ordem inválida.`);
+      }
+
       const err = validateStockValuationItemPayload({
-        name: row.existing.name,
+        name: cleanName,
         category: row.existing.category,
         unit: row.unit,
         unitCost: row.unitCost,
         stockQty: row.stockQty,
       });
-      if (err) throw new Error(`${row.existing.name}: ${err}`);
+      if (err) throw new Error(`${cleanName || row.existing.name}: ${err}`);
 
       batch.update(doc(db, 'stock_valuation_items', row.existing.id), {
+        name: cleanName,
         unit: row.unit,
         unitCost: Math.round(row.unitCost * 100) / 100,
         stockQty: Math.round(row.stockQty * 1000) / 1000,
+        sortOrder: cleanSortOrder,
         updatedAt: serverTimestamp(),
       });
     }
@@ -1435,9 +1457,9 @@ export async function saveStockValuationBatchWithAudit(
         entityType: 'valuation',
         entityId: WORKSPACE_ID,
         action: 'update',
-        summary: `Atualizada precificação de ${chunk.length} item(ns) na Compra de Estoque (Total: ${formatCurrencyBRL(newGrandTotal)})`,
+        summary: `Atualizados ${chunk.length} item(ns) na Compra de Estoque (Total: ${formatCurrencyBRL(newGrandTotal)})`,
         actor,
-        changedFields: ['unit', 'unitCost', 'stockQty'],
+        changedFields: ['name', 'unit', 'unitCost', 'stockQty', 'sortOrder'],
         amount: Math.min(Math.round(newGrandTotal * 100) / 100, VALIDATION_LIMITS.PAYMENT_AMOUNT_MAX),
       })
     );
