@@ -45,6 +45,7 @@ import {
   OperationType,
 } from './lib/firebase';
 import {
+  createInventoryCategoryWithAudit,
   createInventoryItemWithAudit,
   createInventoryPeriodWithItemsAndAudit,
   createPaymentWithAudit,
@@ -81,6 +82,7 @@ import {
   formatCurrencyBRL,
   formatMonthKeyBR,
   GERENTE_VIEWABLE_TABS,
+  INVENTORY_CATEGORIES,
   isFullAdminRole,
   normalizeUserRole,
   USER_ROLE_LABELS,
@@ -88,6 +90,7 @@ import {
   type AuditLog,
   type GerenteEditableTab,
   type GerenteViewableTab,
+  type InventoryCategoryRecord,
   type InventoryItem,
   type InventoryPeriod,
   type PartnerRecord,
@@ -126,6 +129,7 @@ type FirestoreListenerKey =
   | 'partners'
   | 'inventoryPeriods'
   | 'inventoryItems'
+  | 'inventoryCategories'
   | 'stockValuation'
   | 'stockValuationItems'
   | 'audit'
@@ -137,6 +141,7 @@ const FIRESTORE_LISTENER_LABELS: Record<FirestoreListenerKey, string> = {
   partners: 'Sócios',
   inventoryPeriods: 'Períodos de inventário',
   inventoryItems: 'Itens de inventário',
+  inventoryCategories: 'Categorias de estoque',
   stockValuation: 'Cabeçalho Compra de Estoque',
   stockValuationItems: 'Itens Compra de Estoque',
   audit: 'Auditoria',
@@ -212,6 +217,7 @@ function MainShell() {
   const [partners, setPartners] = useState<PartnerRecord[]>([]);
   const [inventoryPeriods, setInventoryPeriods] = useState<InventoryPeriod[]>([]);
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
+  const [customCategories, setCustomCategories] = useState<InventoryCategoryRecord[]>([]);
   const [inventoryLoading, setInventoryLoading] = useState(true);
   const [stockValuation, setStockValuation] = useState<StockValuation | null>(null);
   const [stockValuationItems, setStockValuationItems] = useState<StockValuationItem[]>([]);
@@ -425,6 +431,7 @@ function MainShell() {
       setPartners([]);
       setInventoryPeriods([]);
       setInventoryItems([]);
+      setCustomCategories([]);
       setStockValuation(null);
       setStockValuationItems([]);
       setAuditLogs([]);
@@ -646,6 +653,29 @@ function MainShell() {
       }
     );
 
+    clearListenerError('inventoryCategories');
+    const categoriesQuery = query(
+      collection(db, 'inventory_categories'),
+      where('workspaceId', '==', WORKSPACE_ID)
+    );
+    const unsubInventoryCategories = onSnapshot(
+      categoriesQuery,
+      { includeMetadataChanges: true },
+      (snapshot) => {
+        const list: InventoryCategoryRecord[] = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<InventoryCategoryRecord, 'id'>),
+          hasPendingWrites: d.metadata.hasPendingWrites,
+        }));
+        setCustomCategories(list);
+        clearListenerError('inventoryCategories');
+      },
+      (error) => {
+        setCustomCategories([]);
+        reportListenerError('inventoryCategories', error, 'inventory_categories');
+      }
+    );
+
     let unsubAudit: (() => void) | null = null;
     let unsubUsers: (() => void) | null = null;
     let unsubValuation: (() => void) | null = null;
@@ -777,6 +807,7 @@ function MainShell() {
       unsubPartners();
       unsubInventoryPeriods();
       unsubInventoryItems();
+      unsubInventoryCategories();
       if (unsubAudit) unsubAudit();
       if (unsubUsers) unsubUsers();
       if (unsubValuation) unsubValuation();
@@ -817,6 +848,45 @@ function MainShell() {
       displayName: userProfile?.displayName || firebaseUser?.displayName || 'Administrador',
     }),
     [firebaseUser, userProfile]
+  );
+
+  const availableInventoryCategories = useMemo(() => {
+    const orderedCustom = [...customCategories]
+      .sort((a, b) => {
+        if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+        return a.name.localeCompare(b.name, 'pt-BR');
+      })
+      .map((c) => c.name);
+    const seen = new Set<string>();
+    const merged: string[] = [];
+    const pushUnique = (raw: string) => {
+      const clean = raw.trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      merged.push(clean);
+    };
+    INVENTORY_CATEGORIES.forEach(pushUnique);
+    orderedCustom.forEach(pushUnique);
+    inventoryItems.forEach((item) => pushUnique(item.category));
+    stockValuationItems.forEach((item) => pushUnique(item.category));
+    return merged;
+  }, [customCategories, inventoryItems, stockValuationItems]);
+
+  const handleCreateInventoryCategory = useCallback(
+    async (name: string): Promise<void> => {
+      const maxOrder = customCategories.reduce(
+        (max, cat) => Math.max(max, cat.sortOrder),
+        INVENTORY_CATEGORIES.length + customCategories.length
+      );
+      await createInventoryCategoryWithAudit(actor, {
+        name,
+        sortOrder: maxOrder + 1,
+        existingCategories: availableInventoryCategories,
+      });
+    },
+    [actor, availableInventoryCategories, customCategories]
   );
 
   const requestConfirmation = useCallback((dialog: Omit<ConfirmDialogState, 'open'>) => {
@@ -1339,9 +1409,11 @@ function MainShell() {
             <InventoryView
               periods={inventoryPeriods}
               items={inventoryItems}
+              categories={availableInventoryCategories}
               loading={inventoryLoading}
               canEdit={canEditTab('inventory')}
               isFullAdmin={isFullAdmin}
+              onCreateCategory={handleCreateInventoryCategory}
               onCreatePeriod={async (input) =>
                 createInventoryPeriodWithItemsAndAudit(actor, input)
               }
@@ -1380,7 +1452,9 @@ function MainShell() {
             <StockValuationView
               valuation={stockValuation}
               items={stockValuationItems}
+              categories={availableInventoryCategories}
               loading={stockValuationLoading}
+              onCreateCategory={handleCreateInventoryCategory}
               onSaveHeader={async (input) => {
                 await saveStockValuationHeaderWithAudit(actor, stockValuation, input);
               }}

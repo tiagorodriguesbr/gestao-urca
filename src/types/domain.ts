@@ -91,7 +91,7 @@ export const INVENTORY_CATEGORIES = [
   'Basicos Delivery',
   'Polpas e Açaí',
 ] as const;
-export type InventoryCategory = (typeof INVENTORY_CATEGORIES)[number];
+export type InventoryCategory = string;
 
 export const STOCK_VALUATION_UNITS = ['kg', 'gr', 'un'] as const;
 export type StockValuationUnit = (typeof STOCK_VALUATION_UNITS)[number];
@@ -114,6 +114,8 @@ export const VALIDATION_LIMITS = {
   NOTES_MAX: 600,
   INVENTORY_NAME_MIN: 1,
   INVENTORY_NAME_MAX: 120,
+  INVENTORY_CATEGORY_MIN: 2,
+  INVENTORY_CATEGORY_MAX: 60,
   INVENTORY_UNIT_MAX: 20,
   INVENTORY_QTY_MAX: 1000000,
   INVENTORY_NOTES_MAX: 300,
@@ -271,6 +273,17 @@ export interface StockValuationItem {
   hasPendingWrites?: boolean;
 }
 
+export interface InventoryCategoryRecord {
+  id: string;
+  workspaceId: typeof WORKSPACE_ID;
+  name: string;
+  sortOrder: number;
+  createdByUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  hasPendingWrites?: boolean;
+}
+
 export interface AuditLog {
   id: string;
   workspaceId: typeof WORKSPACE_ID;
@@ -366,6 +379,17 @@ export function validatePaymentPayload(input: {
   return null;
 }
 
+export function validateInventoryCategoryPayload(name: string): string | null {
+  const clean = name.trim();
+  if (
+    clean.length < VALIDATION_LIMITS.INVENTORY_CATEGORY_MIN ||
+    clean.length > VALIDATION_LIMITS.INVENTORY_CATEGORY_MAX
+  ) {
+    return `O nome da categoria deve ter entre ${VALIDATION_LIMITS.INVENTORY_CATEGORY_MIN} e ${VALIDATION_LIMITS.INVENTORY_CATEGORY_MAX} caracteres.`;
+  }
+  return null;
+}
+
 export function validateInventoryItemPayload(input: {
   name: string;
   category: InventoryCategory;
@@ -375,11 +399,14 @@ export function validateInventoryItemPayload(input: {
   notes: string;
 }): string | null {
   const name = input.name.trim();
+  const category = input.category.trim();
   const unit = input.unit.trim();
   if (name.length < VALIDATION_LIMITS.INVENTORY_NAME_MIN || name.length > VALIDATION_LIMITS.INVENTORY_NAME_MAX) {
     return `O nome do item deve ter entre ${VALIDATION_LIMITS.INVENTORY_NAME_MIN} e ${VALIDATION_LIMITS.INVENTORY_NAME_MAX} caracteres.`;
   }
-  if (!INVENTORY_CATEGORIES.includes(input.category)) return 'Categoria de inventário inválida.';
+  if (category.length < 1 || category.length > VALIDATION_LIMITS.INVENTORY_CATEGORY_MAX) {
+    return 'Informe uma categoria de inventário válida.';
+  }
   if (unit.length < 1 || unit.length > VALIDATION_LIMITS.INVENTORY_UNIT_MAX) {
     return `A unidade deve ter entre 1 e ${VALIDATION_LIMITS.INVENTORY_UNIT_MAX} caracteres.`;
   }
@@ -422,11 +449,12 @@ export function validateStockValuationItemPayload(input: {
   stockQty: number;
 }): string | null {
   const name = input.name.trim();
+  const category = input.category.trim();
   if (name.length < VALIDATION_LIMITS.INVENTORY_NAME_MIN || name.length > VALIDATION_LIMITS.INVENTORY_NAME_MAX) {
     return `O nome do item deve ter entre ${VALIDATION_LIMITS.INVENTORY_NAME_MIN} e ${VALIDATION_LIMITS.INVENTORY_NAME_MAX} caracteres.`;
   }
-  if (!INVENTORY_CATEGORIES.includes(input.category)) {
-    return 'Categoria inválida.';
+  if (category.length < 1 || category.length > VALIDATION_LIMITS.INVENTORY_CATEGORY_MAX) {
+    return 'Informe uma categoria válida.';
   }
   if (!STOCK_VALUATION_UNITS.includes(input.unit)) {
     return 'Unidade inválida. Escolha kg, gr ou un.';

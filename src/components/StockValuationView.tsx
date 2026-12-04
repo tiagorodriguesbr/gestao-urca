@@ -18,6 +18,7 @@ import {
   getTodayIsoDate,
   INVENTORY_CATEGORIES,
   STOCK_VALUATION_UNITS,
+  validateInventoryCategoryPayload,
   validateStockValuationItemPayload,
   VALIDATION_LIMITS,
   type InventoryCategory,
@@ -29,12 +30,15 @@ import {
   exportStockValuationExcel,
   exportStockValuationPdf,
 } from '../lib/exportUtils';
+import { getFirestoreErrorMessage } from '../lib/firebase';
 import type { ConfirmDialogState } from './ConfirmActionModal';
 
 interface StockValuationViewProps {
   valuation: StockValuation | null;
   items: StockValuationItem[];
+  categories: string[];
   loading: boolean;
+  onCreateCategory: (name: string) => Promise<void>;
   onSaveHeader: (input: {
     title: string;
     referenceDate: string;
@@ -45,6 +49,7 @@ interface StockValuationViewProps {
     updates: Array<{
       existing: StockValuationItem;
       name: string;
+      category: InventoryCategory;
       unit: StockValuationUnit;
       unitCost: number;
       stockQty: number;
@@ -66,6 +71,7 @@ interface StockValuationViewProps {
 
 interface DraftRow {
   name: string;
+  category: InventoryCategory;
   unit: StockValuationUnit;
   unitCost: string;
   stockQty: string;
@@ -87,7 +93,9 @@ function fmtQty(n: number): string {
 export const StockValuationView: React.FC<StockValuationViewProps> = ({
   valuation,
   items,
+  categories,
   loading,
+  onCreateCategory,
   onSaveHeader,
   onSeedCatalog,
   onSaveBatch,
@@ -113,10 +121,19 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
   // Add new item modal
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
-  const [newCategory, setNewCategory] = useState<InventoryCategory>('Proteínas');
+  const [newCategory, setNewCategory] = useState<InventoryCategory>(
+    categories[0] || INVENTORY_CATEGORIES[0]
+  );
   const [newUnit, setNewUnit] = useState<StockValuationUnit>('kg');
   const [newUnitCost, setNewUnitCost] = useState('0');
   const [newStockQty, setNewStockQty] = useState('0');
+
+  // Create Category modal state
+  const [newCatModalOpen, setNewCatModalOpen] = useState(false);
+  const [newCatName, setNewCatName] = useState('');
+  const [newCatBusy, setNewCatBusy] = useState(false);
+  const [newCatError, setNewCatError] = useState<string | null>(null);
+  const [newCatAssignToNewItem, setNewCatAssignToNewItem] = useState(false);
 
   // Export modal (PDF or Excel)
   const [exportModalOpen, setExportModalOpen] = useState(false);
@@ -124,7 +141,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
   const [exportMode, setExportMode] = useState<'all' | 'selected'>('all');
   const [exportSelectedCategories, setExportSelectedCategories] = useState<
     InventoryCategory[]
-  >([...INVENTORY_CATEGORIES]);
+  >(categories.length > 0 ? categories : [...INVENTORY_CATEGORIES]);
 
   // Sync header inputs when valuation document loads or updates
   useEffect(() => {
@@ -140,6 +157,22 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
       return a.name.localeCompare(b.name, 'pt-BR');
     });
   }, [items]);
+
+  const allCategories = useMemo(() => {
+    const seen = new Set<string>();
+    const merged: string[] = [];
+    const pushUnique = (raw: string) => {
+      const clean = raw.trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      merged.push(clean);
+    };
+    categories.forEach(pushUnique);
+    sortedItems.forEach((i) => pushUnique(i.category));
+    return merged.length > 0 ? merged : [...INVENTORY_CATEGORIES];
+  }, [categories, sortedItems]);
 
   const orderedItems = useMemo(() => {
     if (!orderDraftIds) return sortedItems;
@@ -173,6 +206,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
         const qty = parseNonNegNumber(draft.stockQty);
         const same =
           draft.name.trim() === item.name &&
+          draft.category.trim() === item.category &&
           draft.unit === item.unit &&
           !Number.isNaN(cost) &&
           !Number.isNaN(qty) &&
@@ -198,6 +232,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
   const getRowValues = (item: StockValuationItem) => {
     const draft = drafts[item.id];
     const name = draft ? draft.name : item.name;
+    const category = draft ? draft.category : item.category;
     const unit: StockValuationUnit = draft ? draft.unit : item.unit;
     const unitCostStr = draft ? draft.unitCost : String(item.unitCost);
     const stockQtyStr = draft ? draft.stockQty : String(item.stockQty);
@@ -210,6 +245,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
 
     return {
       name,
+      category,
       unit,
       unitCostStr,
       stockQtyStr,
@@ -223,6 +259,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
     const list: Array<{
       existing: StockValuationItem;
       name: string;
+      category: InventoryCategory;
       unit: StockValuationUnit;
       unitCost: number;
       stockQty: number;
@@ -236,6 +273,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
       if (!draft && !orderChanged) return;
 
       const cleanName = (draft ? draft.name : item.name).trim();
+      const cleanCategory = (draft ? draft.category : item.category).trim();
       const unit = draft ? draft.unit : item.unit;
       const unitCost = draft ? parseNonNegNumber(draft.unitCost) : item.unitCost;
       const stockQty = draft ? parseNonNegNumber(draft.stockQty) : item.stockQty;
@@ -244,9 +282,11 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
 
       if (
         !cleanName ||
+        !cleanCategory ||
         Number.isNaN(roundedCost) ||
         Number.isNaN(roundedQty) ||
         cleanName !== item.name ||
+        cleanCategory !== item.category ||
         unit !== item.unit ||
         roundedCost !== Math.round(item.unitCost * 100) / 100 ||
         roundedQty !== Math.round(item.stockQty * 1000) / 1000 ||
@@ -255,6 +295,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
         list.push({
           existing: item,
           name: cleanName,
+          category: cleanCategory,
           unit,
           unitCost: roundedCost,
           stockQty: roundedQty,
@@ -271,6 +312,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
       return {
         ...item,
         name: row.name.trim() || item.name,
+        category: row.category.trim() || item.category,
         unit: row.unit,
         unitCost: Number.isNaN(row.unitCostNum) ? item.unitCost : row.unitCostNum,
         stockQty: Number.isNaN(row.stockQtyNum) ? item.stockQty : row.stockQtyNum,
@@ -296,8 +338,8 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
 
   const filteredItems = useMemo(() => {
     return orderedItems.filter((item) => {
-      if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
       const row = getRowValues(item);
+      if (categoryFilter !== 'all' && row.category !== categoryFilter) return false;
       if (statusFilter === 'valued' && row.lineValue <= 0) return false;
       if (
         statusFilter === 'qty_no_price' &&
@@ -315,7 +357,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
         const q = searchTerm.toLowerCase();
         return (
           row.name.toLowerCase().includes(q) ||
-          item.category.toLowerCase().includes(q)
+          row.category.toLowerCase().includes(q)
         );
       }
       return true;
@@ -337,6 +379,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
     setDrafts((prev) => {
       const current = prev[item.id] || {
         name: item.name,
+        category: item.category,
         unit: item.unit,
         unitCost: String(item.unitCost),
         stockQty: String(item.stockQty),
@@ -442,7 +485,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
         Boolean(
           validateStockValuationItemPayload({
             name: u.name,
-            category: u.existing.category,
+            category: u.category,
             unit: u.unit,
             unitCost: u.unitCost,
             stockQty: u.stockQty,
@@ -452,7 +495,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
 
     if (invalid) {
       setFormError(
-        `Verifique o nome, Preço de Custo e Qtd. em Estoque em "${invalid.name || invalid.existing.name}". O nome é obrigatório e os valores devem ser maiores ou iguais a zero.`
+        `Verifique o nome, a categoria, Preço de Custo e Qtd. em Estoque em "${invalid.name || invalid.existing.name}". O nome é obrigatório e os valores devem ser maiores ou iguais a zero.`
       );
       return;
     }
@@ -559,11 +602,49 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
     });
   };
 
+  const openNewCategoryDialog = (assignToNewItem = false) => {
+    setNewCatName('');
+    setNewCatError(null);
+    setNewCatAssignToNewItem(assignToNewItem);
+    setNewCatModalOpen(true);
+  };
+
+  const handleCreateCategorySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newCatName.trim();
+    const err = validateInventoryCategoryPayload(clean);
+    if (err) {
+      setNewCatError(err);
+      return;
+    }
+    if (allCategories.some((c) => c.trim().toLowerCase() === clean.toLowerCase())) {
+      setNewCatError(`A categoria "${clean}" já existe.`);
+      return;
+    }
+    setNewCatError(null);
+    setNewCatBusy(true);
+    try {
+      await onCreateCategory(clean);
+      if (newCatAssignToNewItem) {
+        setNewCategory(clean);
+      }
+      setNewCatModalOpen(false);
+      setNewCatName('');
+      setActionBanner(
+        `Categoria "${clean}" criada e disponível no Inventário e na Compra de Estoque.`
+      );
+    } catch (error: unknown) {
+      setNewCatError(getFirestoreErrorMessage(error));
+    } finally {
+      setNewCatBusy(false);
+    }
+  };
+
   const openExportDialog = (format: 'pdf' | 'excel') => {
     setExportFormat(format);
     if (categoryFilter === 'all') {
       setExportMode('all');
-      setExportSelectedCategories([...INVENTORY_CATEGORIES]);
+      setExportSelectedCategories([...allCategories]);
     } else {
       setExportMode('selected');
       setExportSelectedCategories([categoryFilter]);
@@ -579,13 +660,13 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
 
   const handleConfirmExport = () => {
     const chosenCats =
-      exportMode === 'all' ? [...INVENTORY_CATEGORIES] : exportSelectedCategories;
+      exportMode === 'all' ? [...allCategories] : exportSelectedCategories;
     if (chosenCats.length === 0) return;
 
     const exportItems = effectiveItems.filter((item) => chosenCats.includes(item.category));
     const selectedCategoriesLabel =
-      exportMode === 'all' || chosenCats.length === INVENTORY_CATEGORIES.length
-        ? 'Todas as categorias (10)'
+      exportMode === 'all' || chosenCats.length === allCategories.length
+        ? `Todas as categorias (${allCategories.length})`
         : chosenCats.join(', ');
 
     const effectiveValuation: StockValuation = {
@@ -689,6 +770,15 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
                 Carregar 114 Ingredientes do Restaurante
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => openNewCategoryDialog(false)}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-100 transition-colors whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+              Nova Categoria
+            </button>
 
             <button
               type="button"
@@ -849,10 +939,10 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              Todas ({sortedItems.length})
+              Todas ({orderedItems.length})
             </button>
-            {INVENTORY_CATEGORIES.map((cat) => {
-              const count = sortedItems.filter((i) => i.category === cat).length;
+            {allCategories.map((cat) => {
+              const count = orderedItems.filter((i) => getRowValues(i).category === cat).length;
               return (
                 <button
                   key={cat}
@@ -1021,7 +1111,21 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
                           </td>
 
                           <td className="py-2.5 px-4 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                            {item.category}
+                            <select
+                              value={row.category}
+                              onChange={(e) => updateDraft(item, { category: e.target.value })}
+                              aria-label={`Categoria de ${row.name || item.name}`}
+                              className="max-w-[200px] px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-800 dark:text-slate-100 focus:border-teal-600 focus:outline-none"
+                            >
+                              {!allCategories.includes(row.category) && (
+                                <option value={row.category}>{row.category}</option>
+                              )}
+                              {allCategories.map((cat) => (
+                                <option key={cat} value={cat}>
+                                  {cat}
+                                </option>
+                              ))}
+                            </select>
                           </td>
 
                           <td className="py-2.5 px-4">
@@ -1261,7 +1365,7 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
                     <div className="flex items-center gap-3">
                       <button
                         type="button"
-                        onClick={() => setExportSelectedCategories([...INVENTORY_CATEGORIES])}
+                        onClick={() => setExportSelectedCategories([...allCategories])}
                         className="text-teal-700 dark:text-teal-400 hover:underline"
                       >
                         Marcar todas
@@ -1275,9 +1379,9 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
                       </button>
                     </div>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {INVENTORY_CATEGORIES.map((cat) => {
-                      const count = sortedItems.filter((i) => i.category === cat).length;
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-60 overflow-y-auto">
+                    {allCategories.map((cat) => {
+                      const count = orderedItems.filter((i) => getRowValues(i).category === cat).length;
                       const checked = exportSelectedCategories.includes(cat);
                       return (
                         <label
@@ -1373,15 +1477,24 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
 
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Categoria
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Categoria
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => openNewCategoryDialog(true)}
+                      className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 hover:underline"
+                    >
+                      + Nova categoria
+                    </button>
+                  </div>
                   <select
                     value={newCategory}
                     onChange={(e) => setNewCategory(e.target.value as InventoryCategory)}
                     className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 focus:border-teal-600 focus:outline-none"
                   >
-                    {INVENTORY_CATEGORIES.map((c) => (
+                    {allCategories.map((c) => (
                       <option key={c} value={c}>
                         {c}
                       </option>
@@ -1463,6 +1576,77 @@ export const StockValuationView: React.FC<StockValuationViewProps> = ({
                   className="px-4 py-2.5 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-700 text-white text-sm font-semibold"
                 >
                   Revisar Inclusão
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* New Category Modal */}
+      {newCatModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xl">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+              <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                Nova Categoria de Estoque
+              </h3>
+              <button
+                type="button"
+                disabled={newCatBusy}
+                onClick={() => setNewCatModalOpen(false)}
+                className="p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleCreateCategorySubmit(e)} className="p-6 space-y-4">
+              {newCatError && (
+                <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+                  {newCatError}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Nome da categoria *
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  minLength={VALIDATION_LIMITS.INVENTORY_CATEGORY_MIN}
+                  maxLength={VALIDATION_LIMITS.INVENTORY_CATEGORY_MAX}
+                  value={newCatName}
+                  onChange={(e) => setNewCatName(e.target.value)}
+                  placeholder="Ex.: Bebidas, Temperos, Limpeza"
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 focus:border-teal-600 focus:outline-none"
+                />
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Ficará disponível imediatamente no Inventário e na Compra de Estoque.
+                </p>
+              </div>
+
+              <div className="flex items-center justify-end gap-3 pt-1">
+                <button
+                  type="button"
+                  disabled={newCatBusy}
+                  onClick={() => setNewCatModalOpen(false)}
+                  className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={newCatBusy}
+                  className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-700 text-white text-xs font-semibold disabled:opacity-60"
+                >
+                  {newCatBusy ? 'Criando...' : 'Criar Categoria'}
                 </button>
               </div>
             </form>

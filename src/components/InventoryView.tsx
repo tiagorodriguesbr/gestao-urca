@@ -28,6 +28,7 @@ import {
   getNextMonthKey,
   INVENTORY_CATEGORIES,
   INVENTORY_PERIOD_STATUS_LABELS,
+  validateInventoryCategoryPayload,
   validateInventoryItemPayload,
   VALIDATION_LIMITS,
   type InventoryCategory,
@@ -41,9 +42,11 @@ import type { ConfirmDialogState } from './ConfirmActionModal';
 interface InventoryViewProps {
   periods: InventoryPeriod[];
   items: InventoryItem[];
+  categories: string[];
   loading: boolean;
   canEdit: boolean;
   isFullAdmin: boolean;
+  onCreateCategory: (name: string) => Promise<void>;
   onCreatePeriod: (input: {
     monthKey: string;
     baseDate: string;
@@ -75,6 +78,7 @@ interface InventoryViewProps {
     updates: Array<{
       existing: InventoryItem;
       name: string;
+      category: InventoryCategory;
       baseQty: number;
       currentQty: number;
       unit: string;
@@ -100,6 +104,7 @@ interface InventoryViewProps {
 
 interface DraftRow {
   name: string;
+  category: InventoryCategory;
   unit: string;
   baseQty: string;
   currentQty: string;
@@ -122,9 +127,11 @@ function fmtQty(n: number): string {
 export const InventoryView: React.FC<InventoryViewProps> = ({
   periods,
   items,
+  categories,
   loading,
   canEdit,
   isFullAdmin,
+  onCreateCategory,
   onCreatePeriod,
   onUpdateDatesAndValidation,
   onSyncBaseFromPrev,
@@ -169,18 +176,27 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   // Add item modal state
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
-  const [newCategory, setNewCategory] = useState<InventoryCategory>('Proteínas');
+  const [newCategory, setNewCategory] = useState<InventoryCategory>(
+    categories[0] || INVENTORY_CATEGORIES[0]
+  );
   const [newUnit, setNewUnit] = useState('kg');
   const [newBaseQty, setNewBaseQty] = useState('0');
   const [newCurrentQty, setNewCurrentQty] = useState('0');
   const [newNotes, setNewNotes] = useState('');
 
+  // Create Category modal state
+  const [newCatModalOpen, setNewCatModalOpen] = useState(false);
+  const [newCatName, setNewCatName] = useState('');
+  const [newCatBusy, setNewCatBusy] = useState(false);
+  const [newCatError, setNewCatError] = useState<string | null>(null);
+  const [newCatAssignToNewItem, setNewCatAssignToNewItem] = useState(false);
+
   // PDF Export chooser modal state
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
   const [pdfMode, setPdfMode] = useState<'all' | 'selected'>('all');
-  const [pdfSelectedCategories, setPdfSelectedCategories] = useState<InventoryCategory[]>([
-    ...INVENTORY_CATEGORIES,
-  ]);
+  const [pdfSelectedCategories, setPdfSelectedCategories] = useState<InventoryCategory[]>(
+    categories.length > 0 ? categories : [...INVENTORY_CATEGORIES]
+  );
 
   // Rejection modal state (Sócio / Diretor)
   const [rejectModalOpen, setRejectModalOpen] = useState(false);
@@ -245,6 +261,22 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       });
   }, [items, selectedPeriod]);
 
+  const allCategories = useMemo(() => {
+    const seen = new Set<string>();
+    const merged: string[] = [];
+    const pushUnique = (raw: string) => {
+      const clean = raw.trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      merged.push(clean);
+    };
+    categories.forEach(pushUnique);
+    periodItems.forEach((i) => pushUnique(i.category));
+    return merged.length > 0 ? merged : [...INVENTORY_CATEGORIES];
+  }, [categories, periodItems]);
+
   const orderedItems = useMemo(() => {
     if (!orderDraftIds) return periodItems;
     const byId = new Map(periodItems.map((i) => [i.id, i]));
@@ -282,6 +314,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         const c = parseNum(draft.currentQty);
         const same =
           draft.name.trim() === item.name &&
+          draft.category.trim() === item.category &&
           draft.unit === item.unit &&
           draft.notes === item.notes &&
           b === item.baseQty &&
@@ -310,19 +343,21 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const getRowValues = (item: InventoryItem) => {
     const draft = drafts[item.id];
     const name = draft ? draft.name : item.name;
+    const category = draft ? draft.category : item.category;
     const unit = draft ? draft.unit : item.unit;
     const baseStr = draft ? draft.baseQty : String(item.baseQty);
     const currentStr = draft ? draft.currentQty : String(item.currentQty);
     const notes = draft ? draft.notes : item.notes;
     const baseNum = parseNum(baseStr);
     const currentNum = parseNum(currentStr);
-    return { name, unit, baseStr, currentStr, notes, baseNum, currentNum };
+    return { name, category, unit, baseStr, currentStr, notes, baseNum, currentNum };
   };
 
   const dirtyUpdates = useMemo(() => {
     const list: Array<{
       existing: InventoryItem;
       name: string;
+      category: InventoryCategory;
       baseQty: number;
       currentQty: number;
       unit: string;
@@ -337,6 +372,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       if (!draft && !orderChanged) return;
 
       const cleanName = (draft ? draft.name : item.name).trim();
+      const cleanCategory = (draft ? draft.category : item.category).trim();
       const b = draft ? parseNum(draft.baseQty) : item.baseQty;
       const c = draft ? parseNum(draft.currentQty) : item.currentQty;
       const cleanUnit = (draft ? draft.unit : item.unit).trim();
@@ -344,10 +380,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
       if (
         !cleanName ||
+        !cleanCategory ||
         !cleanUnit ||
         Number.isNaN(b) ||
         Number.isNaN(c) ||
         cleanName !== item.name ||
+        cleanCategory !== item.category ||
         b !== item.baseQty ||
         c !== item.currentQty ||
         cleanUnit !== item.unit ||
@@ -357,6 +395,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         list.push({
           existing: item,
           name: cleanName,
+          category: cleanCategory,
           baseQty: b,
           currentQty: c,
           unit: cleanUnit,
@@ -370,8 +409,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
   const filteredItems = useMemo(() => {
     return orderedItems.filter((item) => {
-      if (categoryFilter !== 'all' && item.category !== categoryFilter) return false;
-      const { name, notes, baseNum, currentNum } = getRowValues(item);
+      const { name, category, notes, baseNum, currentNum } = getRowValues(item);
+      if (categoryFilter !== 'all' && category !== categoryFilter) return false;
       if (statusFilter === 'filled' && baseNum === 0 && currentNum === 0) return false;
       if (statusFilter === 'changed' && baseNum === currentNum) return false;
       if (statusFilter === 'zero' && (baseNum !== 0 || currentNum !== 0)) return false;
@@ -379,7 +418,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         const q = searchTerm.toLowerCase();
         return (
           name.toLowerCase().includes(q) ||
-          item.category.toLowerCase().includes(q) ||
+          category.toLowerCase().includes(q) ||
           notes.toLowerCase().includes(q)
         );
       }
@@ -475,6 +514,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setDrafts((prev) => {
       const current = prev[item.id] || {
         name: item.name,
+        category: item.category,
         unit: item.unit,
         baseQty: String(item.baseQty),
         currentQty: String(item.currentQty),
@@ -599,7 +639,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         Boolean(
           validateInventoryItemPayload({
             name: u.name,
-            category: u.existing.category,
+            category: u.category,
             unit: u.unit,
             baseQty: u.baseQty,
             currentQty: u.currentQty,
@@ -609,7 +649,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     );
     if (invalid) {
       setFormError(
-        `Verifique o nome e os valores informados em "${invalid.name || invalid.existing.name}". O nome é obrigatório e as quantidades devem ser maiores ou iguais a zero.`
+        `Verifique o nome, a categoria e os valores informados em "${invalid.name || invalid.existing.name}". O nome é obrigatório e as quantidades devem ser maiores ou iguais a zero.`
       );
       return;
     }
@@ -804,11 +844,47 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     });
   };
 
+  const openNewCategoryDialog = (assignToNewItem = false) => {
+    setNewCatName('');
+    setNewCatError(null);
+    setNewCatAssignToNewItem(assignToNewItem);
+    setNewCatModalOpen(true);
+  };
+
+  const handleCreateCategorySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newCatName.trim();
+    const err = validateInventoryCategoryPayload(clean);
+    if (err) {
+      setNewCatError(err);
+      return;
+    }
+    if (allCategories.some((c) => c.trim().toLowerCase() === clean.toLowerCase())) {
+      setNewCatError(`A categoria "${clean}" já existe.`);
+      return;
+    }
+    setNewCatError(null);
+    setNewCatBusy(true);
+    try {
+      await onCreateCategory(clean);
+      if (newCatAssignToNewItem) {
+        setNewCategory(clean);
+      }
+      setNewCatModalOpen(false);
+      setNewCatName('');
+      setActionBanner(`Categoria "${clean}" criada e disponível no Inventário e na Compra de Estoque.`);
+    } catch (error: unknown) {
+      setNewCatError(getFirestoreErrorMessage(error));
+    } finally {
+      setNewCatBusy(false);
+    }
+  };
+
   const openPdfDialog = () => {
     if (!selectedPeriod) return;
     if (categoryFilter === 'all') {
       setPdfMode('all');
-      setPdfSelectedCategories([...INVENTORY_CATEGORIES]);
+      setPdfSelectedCategories([...allCategories]);
     } else {
       setPdfMode('selected');
       setPdfSelectedCategories([categoryFilter]);
@@ -825,26 +901,25 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const handleConfirmExportPdf = () => {
     if (!selectedPeriod) return;
     const chosenCats =
-      pdfMode === 'all' ? [...INVENTORY_CATEGORIES] : pdfSelectedCategories;
+      pdfMode === 'all' ? [...allCategories] : pdfSelectedCategories;
     if (chosenCats.length === 0) return;
 
     const exportItems = orderedItems
-      .filter((item) => chosenCats.includes(item.category))
-      .map((item, idx) => {
-        const row = getRowValues(item);
-        return {
-          ...item,
-          name: row.name.trim() || item.name,
-          unit: row.unit.trim() || item.unit,
-          baseQty: Number.isNaN(row.baseNum) ? item.baseQty : row.baseNum,
-          currentQty: Number.isNaN(row.currentNum) ? item.currentQty : row.currentNum,
-          notes: row.notes.trim(),
-          sortOrder: idx + 1,
-        };
-      });
+      .map((item) => ({ item, row: getRowValues(item) }))
+      .filter(({ row }) => chosenCats.includes(row.category))
+      .map(({ item, row }, idx) => ({
+        ...item,
+        name: row.name.trim() || item.name,
+        category: row.category,
+        unit: row.unit.trim() || item.unit,
+        baseQty: Number.isNaN(row.baseNum) ? item.baseQty : row.baseNum,
+        currentQty: Number.isNaN(row.currentNum) ? item.currentQty : row.currentNum,
+        notes: row.notes.trim(),
+        sortOrder: idx + 1,
+      }));
     const selectedCategoriesLabel =
-      pdfMode === 'all' || chosenCats.length === INVENTORY_CATEGORIES.length
-        ? 'Todas as categorias (10)'
+      pdfMode === 'all' || chosenCats.length === allCategories.length
+        ? `Todas as categorias (${allCategories.length})`
         : chosenCats.join(', ');
 
     exportInventoryPdf({
@@ -913,14 +988,24 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           </div>
 
           {canEdit && (
-            <button
-              type="button"
-              onClick={openNewMonthDialog}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-700 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-              Iniciar Novo Mês
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => openNewCategoryDialog(false)}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-100 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+                Nova Categoria
+              </button>
+              <button
+                type="button"
+                onClick={openNewMonthDialog}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-700 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                Iniciar Novo Mês
+              </button>
+            </div>
           )}
         </div>
 
@@ -1282,10 +1367,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              Todas ({periodItems.length})
+              Todas ({orderedItems.length})
             </button>
-            {INVENTORY_CATEGORIES.map((cat) => {
-              const count = periodItems.filter((i) => i.category === cat).length;
+            {allCategories.map((cat) => {
+              const count = orderedItems.filter((i) => getRowValues(i).category === cat).length;
               return (
                 <button
                   key={cat}
@@ -1497,7 +1582,25 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           )}
                         </td>
                         <td className="py-2.5 px-4 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                          {item.category}
+                          {isPeriodEditable ? (
+                            <select
+                              value={row.category}
+                              onChange={(e) => updateDraft(item, { category: e.target.value })}
+                              aria-label={`Categoria de ${row.name || item.name}`}
+                              className="max-w-[200px] px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-800 dark:text-slate-200 focus:border-teal-600 focus:outline-none"
+                            >
+                              {!allCategories.includes(row.category) && (
+                                <option value={row.category}>{row.category}</option>
+                              )}
+                              {allCategories.map((cat) => (
+                                <option key={cat} value={cat}>
+                                  {cat}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            item.category
+                          )}
                         </td>
                         <td className="py-2.5 px-4">
                           {isPeriodEditable ? (
@@ -1796,7 +1899,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     <div className="flex items-center gap-3">
                       <button
                         type="button"
-                        onClick={() => setPdfSelectedCategories([...INVENTORY_CATEGORIES])}
+                        onClick={() => setPdfSelectedCategories([...allCategories])}
                         className="text-teal-700 dark:text-teal-400 hover:underline"
                       >
                         Marcar todas
@@ -1810,9 +1913,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       </button>
                     </div>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {INVENTORY_CATEGORIES.map((cat) => {
-                      const count = periodItems.filter((i) => i.category === cat).length;
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-60 overflow-y-auto">
+                    {allCategories.map((cat) => {
+                      const count = orderedItems.filter((i) => getRowValues(i).category === cat).length;
                       const checked = pdfSelectedCategories.includes(cat);
                       return (
                         <label
@@ -1966,15 +2069,24 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Categoria
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Categoria
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => openNewCategoryDialog(true)}
+                      className="text-[11px] font-semibold text-teal-700 dark:text-teal-400 hover:underline"
+                    >
+                      + Nova categoria
+                    </button>
+                  </div>
                   <select
                     value={newCategory}
                     onChange={(e) => setNewCategory(e.target.value as InventoryCategory)}
                     className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 focus:border-teal-600 focus:outline-none"
                   >
-                    {INVENTORY_CATEGORIES.map((c) => (
+                    {allCategories.map((c) => (
                       <option key={c} value={c}>
                         {c}
                       </option>
@@ -2054,6 +2166,77 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   className="px-4 py-2.5 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-700 text-white text-sm font-semibold"
                 >
                   Revisar Inclusão
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* New Category Modal */}
+      {newCatModalOpen && canEdit && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xl">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+              <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                Nova Categoria de Estoque
+              </h3>
+              <button
+                type="button"
+                disabled={newCatBusy}
+                onClick={() => setNewCatModalOpen(false)}
+                className="p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleCreateCategorySubmit(e)} className="p-6 space-y-4">
+              {newCatError && (
+                <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+                  {newCatError}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Nome da categoria *
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  minLength={VALIDATION_LIMITS.INVENTORY_CATEGORY_MIN}
+                  maxLength={VALIDATION_LIMITS.INVENTORY_CATEGORY_MAX}
+                  value={newCatName}
+                  onChange={(e) => setNewCatName(e.target.value)}
+                  placeholder="Ex.: Bebidas, Temperos, Limpeza"
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 focus:border-teal-600 focus:outline-none"
+                />
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Ficará disponível imediatamente no Inventário e na Compra de Estoque.
+                </p>
+              </div>
+
+              <div className="flex items-center justify-end gap-3 pt-1">
+                <button
+                  type="button"
+                  disabled={newCatBusy}
+                  onClick={() => setNewCatModalOpen(false)}
+                  className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={newCatBusy}
+                  className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-700 text-white text-xs font-semibold disabled:opacity-60"
+                >
+                  {newCatBusy ? 'Criando...' : 'Criar Categoria'}
                 </button>
               </div>
             </form>

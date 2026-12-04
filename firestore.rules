@@ -254,18 +254,7 @@ service cloud.firestore {
         && data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^\\d{4}-\\d{2}$')
         && data.periodId == ('creps-urca_' + data.monthKey)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
-        && data.category in [
-          'Proteínas',
-          'Queijos',
-          'Estoque Seco',
-          'Hortifruti',
-          'Doces',
-          'Embalagem',
-          'Outros Congelados e Resfriados',
-          'Molhos',
-          'Basicos Delivery',
-          'Polpas e Açaí'
-        ]
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
         && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20
         && data.baseQty is number && data.baseQty >= 0 && data.baseQty <= 1000000
         && data.currentQty is number && data.currentQty >= 0 && data.currentQty <= 1000000
@@ -314,22 +303,28 @@ service cloud.firestore {
         && data.workspaceId == 'creps-urca'
         && isValidId(data.valuationId)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
-        && data.category in [
-          'Proteínas',
-          'Queijos',
-          'Estoque Seco',
-          'Hortifruti',
-          'Doces',
-          'Embalagem',
-          'Outros Congelados e Resfriados',
-          'Molhos',
-          'Basicos Delivery',
-          'Polpas e Açaí'
-        ]
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
         && data.unit in ['kg', 'gr', 'un']
         && data.unitCost is number && data.unitCost >= 0 && data.unitCost <= 1000000
         && data.stockQty is number && data.stockQty >= 0 && data.stockQty <= 1000000
         && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 100000
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryCategoryRecord(data) {
+      return data.keys().hasAll([
+          'workspaceId', 'name', 'sortOrder',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workspaceId', 'name', 'sortOrder',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.workspaceId == 'creps-urca'
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 60
+        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 10000
         && isValidId(data.createdByUid)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -647,6 +642,36 @@ service cloud.firestore {
         && isFullAdmin();
 
       allow delete: if isSignedIn() && isValidId(itemId) && isFullAdmin();
+    }
+
+    // =========================================================================
+    // Collection: /inventory_categories/{categoryId}
+    // =========================================================================
+    match /inventory_categories/{categoryId} {
+      allow get: if isSignedIn() && isValidId(categoryId) && isTeamMember();
+      allow list: if isSignedIn() && resource.data.workspaceId == 'creps-urca' && isTeamMember();
+
+      allow create: if isSignedIn()
+        && isValidId(categoryId)
+        && isValidInventoryCategoryRecord(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isFullAdmin() || isGerenteWithEdit('inventory'));
+
+      allow update: if isSignedIn()
+        && isValidId(categoryId)
+        && isValidInventoryCategoryRecord(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sortOrder', 'updatedAt'])
+        && (isFullAdmin() || isGerenteWithEdit('inventory'));
+
+      allow delete: if isSignedIn()
+        && isValidId(categoryId)
+        && (isFullAdmin() || isGerenteWithEdit('inventory'));
     }
 
     // =========================================================================

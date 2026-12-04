@@ -436,18 +436,8 @@
         },
         "category": {
           "type": "string",
-          "enum": [
-            "Proteínas",
-            "Queijos",
-            "Estoque Seco",
-            "Hortifruti",
-            "Doces",
-            "Embalagem",
-            "Outros Congelados e Resfriados",
-            "Molhos",
-            "Basicos Delivery",
-            "Polpas e Açaí"
-          ]
+          "minLength": 1,
+          "maxLength": 60
         },
         "unit": {
           "type": "string",
@@ -567,18 +557,8 @@
         },
         "category": {
           "type": "string",
-          "enum": [
-            "Proteínas",
-            "Queijos",
-            "Estoque Seco",
-            "Hortifruti",
-            "Doces",
-            "Embalagem",
-            "Outros Congelados e Resfriados",
-            "Molhos",
-            "Basicos Delivery",
-            "Polpas e Açaí"
-          ]
+          "minLength": 1,
+          "maxLength": 60
         },
         "unit": {
           "type": "string",
@@ -616,6 +596,47 @@
         "unit",
         "unitCost",
         "stockQty",
+        "sortOrder",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "InventoryCategoryRecord": {
+      "title": "InventoryCategoryRecord",
+      "description": "Categorias personalizadas criadas para organização de itens no Inventário e na Compra de Estoque.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "enum": ["creps-urca"]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "sortOrder": {
+          "type": "number"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "workspaceId",
+        "name",
         "sortOrder",
         "createdByUid",
         "createdAt",
@@ -729,6 +750,10 @@
     "/stock_valuation_items/{itemId}": {
       "schema": { "$ref": "#/entities/StockValuationItem" },
       "description": "Itens e custos da precificação de compra de estoque."
+    },
+    "/inventory_categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/InventoryCategoryRecord" },
+      "description": "Categorias personalizadas compartilhadas entre Inventário e Compra de Estoque."
     },
     "/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
